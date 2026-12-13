@@ -11,14 +11,14 @@ Metodología: **Kanban continuo** con límite **WIP ≤ 3** en _In Progress_, in
 
 ## Estado actual del tablero
 
-| Ticket    | Issue                                                  | Rama GitFlow                            | Responsable (Modelo)                                        | Columna       | PR        |
-| --------- | ------------------------------------------------------ | --------------------------------------- | ----------------------------------------------------------- | ------------- | --------- |
-| **KAN-0** | [#1](https://github.com/JorgeJaceval/omnipdf/issues/1) | `feature/kan-0-engineering-foundation`  | Coordinador (`Gemini 4 Neon xhigh`)                         | `In Progress` | Pendiente |
-| **KAN-1** | [#2](https://github.com/JorgeJaceval/omnipdf/issues/2) | `feature/kan-1-shared-and-pdf-engine`   | Subagente Engine (`Gemini 4 Neon xhigh`)                    | `Ready`       | —         |
-| **KAN-2** | [#3](https://github.com/JorgeJaceval/omnipdf/issues/3) | `feature/kan-2-api-library-workbench`   | Subagente API (`Gemini 4 Neon xhigh`)                       | `Backlog`     | —         |
-| **KAN-3** | [#4](https://github.com/JorgeJaceval/omnipdf/issues/4) | `feature/kan-3-web-reader-studio`       | Subagente Web (`Gemini 4 Neon xhigh`)                       | `Backlog`     | —         |
-| **KAN-4** | [#5](https://github.com/JorgeJaceval/omnipdf/issues/5) | `test/kan-4-e2e-regression-adversarial` | Subagente QA (`Gemini 4 Neon xhigh`)                        | `Backlog`     | —         |
-| **KAN-5** | [#6](https://github.com/JorgeJaceval/omnipdf/issues/6) | `release/1.0.0`                         | Revisor Independiente + Coordinador (`Gemini 4 Neon xhigh`) | `Backlog`     | —         |
+| Ticket    | Issue                                                  | Rama GitFlow                            | Responsable (Modelo)                                        | Columna            | PR                                                   |
+| --------- | ------------------------------------------------------ | --------------------------------------- | ----------------------------------------------------------- | ------------------ | ---------------------------------------------------- |
+| **KAN-0** | [#1](https://github.com/JorgeJaceval/omnipdf/issues/1) | `feature/kan-0-engineering-foundation`  | Coordinador (`Gemini 4 Neon xhigh`)                         | `Review & CI Gate` | [#7](https://github.com/JorgeJaceval/omnipdf/pull/7) |
+| **KAN-1** | [#2](https://github.com/JorgeJaceval/omnipdf/issues/2) | `feature/kan-1-shared-and-pdf-engine`   | Subagente Engine (`Gemini 4 Neon xhigh`)                    | `Ready`            | —                                                    |
+| **KAN-2** | [#3](https://github.com/JorgeJaceval/omnipdf/issues/3) | `feature/kan-2-api-library-workbench`   | Subagente API (`Gemini 4 Neon xhigh`)                       | `Backlog`          | —                                                    |
+| **KAN-3** | [#4](https://github.com/JorgeJaceval/omnipdf/issues/4) | `feature/kan-3-web-reader-studio`       | Subagente Web (`Gemini 4 Neon xhigh`)                       | `Backlog`          | —                                                    |
+| **KAN-4** | [#5](https://github.com/JorgeJaceval/omnipdf/issues/5) | `test/kan-4-e2e-regression-adversarial` | Subagente QA (`Gemini 4 Neon xhigh`)                        | `Backlog`          | —                                                    |
+| **KAN-5** | [#6](https://github.com/JorgeJaceval/omnipdf/issues/6) | `release/1.0.0`                         | Revisor Independiente + Coordinador (`Gemini 4 Neon xhigh`) | `Backlog`          | —                                                    |
 
 ## Matriz de cobertura funcional (fusión de los 5 repositorios)
 

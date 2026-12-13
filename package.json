@@ -19,7 +19,7 @@
     "prepare": "husky || true",
     "dev": "concurrently -n api,web -c cyan,magenta \"npm run dev -w @omnipdf/api\" \"npm run dev -w @omnipdf/web\"",
     "build": "npm run build -w @omnipdf/shared && npm run build -w @omnipdf/pdf-engine && npm run build -w @omnipdf/api && npm run build -w @omnipdf/web",
-    "typecheck": "npm run typecheck -w @omnipdf/shared && npm run typecheck -w @omnipdf/pdf-engine && npm run typecheck -w @omnipdf/api && npm run typecheck -w @omnipdf/web",
+    "typecheck": "npm run build -w @omnipdf/shared && npm run build -w @omnipdf/pdf-engine && npm run typecheck -w @omnipdf/shared && npm run typecheck -w @omnipdf/pdf-engine && npm run typecheck -w @omnipdf/api && npm run typecheck -w @omnipdf/web",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
