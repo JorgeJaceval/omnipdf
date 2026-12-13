@@ -1,12 +1,897 @@
-import { OMNIPDF_APP_NAME, OMNIPDF_VERSION } from '@omnipdf/shared';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  BookOpen,
+  Download,
+  FileText,
+  Layers,
+  NotebookPen,
+  Share2,
+  Tag as TagIcon,
+  Upload,
+  Wrench,
+  X,
+} from 'lucide-react';
+import type {
+  Annotation,
+  Collection,
+  CreateAnnotationInput,
+  CreateShareLinkInput,
+  Document,
+  DocumentVersion,
+  Note,
+  PageStudioApplyInput,
+  SearchResult,
+  ShareLink,
+  Tag,
+  UpdateAnnotationInput,
+  UpdateDocumentInput,
+  Workspace,
+} from '@omnipdf/shared';
+import { api } from './lib/api';
+import { formatBytes } from './lib/format';
+import { LibrarySidebar } from './components/LibrarySidebar';
+import { NotesTab } from './components/NotesTab';
+import { PageStudioTab } from './components/PageStudioTab';
+import { PublicShareView } from './components/PublicShareView';
+import { ReaderTab } from './components/ReaderTab';
+import { ShareTab } from './components/ShareTab';
+import { WorkbenchTab } from './components/WorkbenchTab';
+
+type AppTab = 'reader' | 'notes' | 'studio' | 'workbench' | 'share';
+
+interface ToastState {
+  message: string;
+  kind: 'success' | 'error';
+}
+
+function extractShareToken(pathname: string): string | null {
+  const match = /^\/share\/([^/]+)\/?$/.exec(pathname);
+  if (!match || !match[1]) {
+    return null;
+  }
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+const TAB_ITEMS: Array<{ id: AppTab; testId: string; label: string; icon: typeof BookOpen }> = [
+  { id: 'reader', testId: 'tab-reader', label: 'Lector cómodo', icon: BookOpen },
+  { id: 'notes', testId: 'tab-notes', label: 'Notas bidireccionales', icon: NotebookPen },
+  { id: 'studio', testId: 'tab-studio', label: 'Estudio de páginas', icon: Layers },
+  { id: 'workbench', testId: 'tab-workbench', label: 'Workbench e historial', icon: Wrench },
+  { id: 'share', testId: 'tab-share', label: 'Compartir', icon: Share2 },
+];
 
 export function App() {
+  const shareToken = extractShareToken(window.location.pathname);
+  if (shareToken) {
+    return <PublicShareView token={shareToken} />;
+  }
+  return <OmniPdfWorkspaceApp />;
+}
+
+function OmniPdfWorkspaceApp() {
+  const [activeTab, setActiveTab] = useState<AppTab>('reader');
+  const [highlightImagesSection, setHighlightImagesSection] = useState(false);
+  const [toast, setToast] = useState<ToastState | null>(null);
+
+  // Library state
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState('');
+  const [collections, setCollections] = useState<Collection[]>([]);
+  const [selectedCollectionId, setSelectedCollectionId] = useState<string | undefined>(undefined);
+  const [tags, setTags] = useState<Tag[]>([]);
+  const [selectedTagId, setSelectedTagId] = useState<string | undefined>(undefined);
+  const [filterFavorite, setFilterFavorite] = useState(false);
+  const [filterArchived, setFilterArchived] = useState(false);
+  const [documents, setDocuments] = useState<Document[]>([]);
+  const [uploading, setUploading] = useState(false);
+
+  // FTS5 Search state
+  const [ftsQuery, setFtsQuery] = useState('');
+  const [ftsResults, setFtsResults] = useState<SearchResult[]>([]);
+  const [ftsLoading, setFtsLoading] = useState(false);
+
+  // Active document state
+  const [activeDocumentId, setActiveDocumentId] = useState<string | undefined>(undefined);
+  const [activeDocument, setActiveDocument] = useState<Document | null>(null);
+  const [currentPage, setCurrentPage] = useState(1);
+  const [fileRevision, setFileRevision] = useState(0);
+  const [versions, setVersions] = useState<DocumentVersion[]>([]);
+  const [annotations, setAnnotations] = useState<Annotation[]>([]);
+  const [notes, setNotes] = useState<Note[]>([]);
+  const [backlinks, setBacklinks] = useState<Note[]>([]);
+  const [shares, setShares] = useState<ShareLink[]>([]);
+
+  const pendingPageJumpRef = useRef<{ docId: string; page: number } | null>(null);
+  const documentsRef = useRef<Document[]>([]);
+  documentsRef.current = documents;
+
+  const notify = useCallback((message: string, kind: 'success' | 'error' = 'success') => {
+    setToast({ message, kind });
+  }, []);
+
+  // Load initial workspaces and tags
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([api.listWorkspaces(), api.listTags()])
+      .then(([wsRes, tagRes]) => {
+        if (cancelled) return;
+        setWorkspaces(wsRes.workspaces);
+        setTags(tagRes.tags);
+        if (wsRes.workspaces.length > 0) {
+          setActiveWorkspaceId((prev) => prev || wsRes.workspaces[0]?.id || '');
+        }
+      })
+      .catch(() => {
+        // Silent fallback on initial load (e.g. offline or empty test environment)
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Load collections when workspace changes
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listCollections(activeWorkspaceId || undefined)
+      .then((res) => {
+        if (!cancelled) {
+          setCollections(res.collections);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCollections([]);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWorkspaceId]);
+
+  // Load documents when filters change
+  const refreshDocuments = useCallback(async () => {
+    try {
+      const res = await api.listDocuments({
+        ...(activeWorkspaceId ? { workspaceId: activeWorkspaceId } : {}),
+        ...(selectedCollectionId ? { collectionId: selectedCollectionId } : {}),
+        ...(selectedTagId ? { tagId: selectedTagId } : {}),
+        ...(filterFavorite ? { favorite: true } : {}),
+        ...(filterArchived ? { archived: true } : {}),
+      });
+      setDocuments(res.documents);
+      setActiveDocumentId((prev) => {
+        if (prev && res.documents.some((d) => d.id === prev)) {
+          return prev;
+        }
+        return prev ?? res.documents[0]?.id;
+      });
+    } catch {
+      // Keep current document list if request fails
+    }
+  }, [activeWorkspaceId, selectedCollectionId, selectedTagId, filterFavorite, filterArchived]);
+
+  useEffect(() => {
+    void refreshDocuments();
+  }, [refreshDocuments]);
+
+  // FTS5 Full-text search
+  useEffect(() => {
+    const trimmed = ftsQuery.trim();
+    if (!trimmed) {
+      setFtsResults([]);
+      setFtsLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setFtsLoading(true);
+    const timer = window.setTimeout(() => {
+      api
+        .searchDocuments(trimmed, activeWorkspaceId || undefined)
+        .then((res) => {
+          if (!cancelled) {
+            setFtsResults(res.results);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setFtsResults([]);
+          }
+        })
+        .finally(() => {
+          if (!cancelled) {
+            setFtsLoading(false);
+          }
+        });
+    }, 150);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [ftsQuery, activeWorkspaceId]);
+
+  // Load full details for active document
+  const loadActiveDocumentDetails = useCallback(async (docId: string) => {
+    try {
+      const [detailRes, annRes, notesRes, backlinksRes, sharesRes] = await Promise.all([
+        api.getDocument(docId),
+        api.listAnnotations(docId),
+        api.listNotes(docId),
+        api.listBacklinks(docId),
+        api.listShares(docId),
+      ]);
+
+      setActiveDocument(detailRes.document);
+      setVersions(detailRes.versions);
+      setAnnotations(annRes.annotations);
+      setNotes(notesRes.notes);
+      setBacklinks(backlinksRes.notes);
+      setShares(sharesRes.shares);
+
+      const pending = pendingPageJumpRef.current;
+      if (pending && pending.docId === docId) {
+        const clamped = Math.max(1, Math.min(detailRes.document.pageCount, pending.page));
+        setCurrentPage(clamped);
+        pendingPageJumpRef.current = null;
+      } else {
+        setCurrentPage(
+          Math.max(1, Math.min(detailRes.document.pageCount, detailRes.document.currentPage)),
+        );
+      }
+    } catch {
+      // Keep fallback from documents array if available
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!activeDocumentId) {
+      setActiveDocument(null);
+      setVersions([]);
+      setAnnotations([]);
+      setNotes([]);
+      setBacklinks([]);
+      setShares([]);
+      return;
+    }
+
+    const fromList = documentsRef.current.find((d) => d.id === activeDocumentId);
+    if (fromList) {
+      setActiveDocument((prev) => (prev?.id === fromList.id ? prev : fromList));
+      const pending = pendingPageJumpRef.current;
+      if (pending && pending.docId === fromList.id) {
+        setCurrentPage(Math.max(1, Math.min(fromList.pageCount, pending.page)));
+      } else {
+        setCurrentPage(fromList.currentPage);
+      }
+    }
+
+    void loadActiveDocumentDetails(activeDocumentId);
+  }, [activeDocumentId, loadActiveDocumentDetails]);
+
+  const syncDocumentInState = useCallback((updated: Document) => {
+    setActiveDocument((prev) => (prev?.id === updated.id ? updated : prev));
+    setDocuments((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+  }, []);
+
+  // Workspace CRUD
+  const handleCreateWorkspace = async (name: string) => {
+    try {
+      const { workspace } = await api.createWorkspace({ name });
+      setWorkspaces((prev) => [...prev, workspace]);
+      setActiveWorkspaceId(workspace.id);
+      setSelectedCollectionId(undefined);
+      notify(`Workspace «${workspace.name}» creado.`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al crear workspace', 'error');
+    }
+  };
+
+  const handleDeleteWorkspace = async (id: string) => {
+    try {
+      await api.deleteWorkspace(id);
+      setWorkspaces((prev) => {
+        const remaining = prev.filter((w) => w.id !== id);
+        if (activeWorkspaceId === id) {
+          setActiveWorkspaceId(remaining[0]?.id ?? '');
+        }
+        return remaining;
+      });
+      notify('Workspace eliminado.', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al eliminar workspace', 'error');
+    }
+  };
+
+  // Collection CRUD
+  const handleCreateCollection = async (name: string) => {
+    if (!activeWorkspaceId) {
+      notify('Crea o selecciona un workspace primero.', 'error');
+      return;
+    }
+    try {
+      const { collection } = await api.createCollection({
+        workspaceId: activeWorkspaceId,
+        name,
+      });
+      setCollections((prev) => [...prev, collection]);
+      notify(`Colección «${collection.name}» creada.`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al crear colección', 'error');
+    }
+  };
+
+  const handleDeleteCollection = async (id: string) => {
+    try {
+      await api.deleteCollection(id);
+      setCollections((prev) => prev.filter((c) => c.id !== id));
+      if (selectedCollectionId === id) {
+        setSelectedCollectionId(undefined);
+      }
+      notify('Colección eliminada.', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al eliminar colección', 'error');
+    }
+  };
+
+  // Tag CRUD
+  const handleCreateTag = async (name: string, color: string) => {
+    try {
+      const { tag } = await api.createTag({ name, color });
+      setTags((prev) => [...prev, tag]);
+      notify(`Etiqueta «${tag.name}» creada.`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al crear etiqueta', 'error');
+    }
+  };
+
+  const handleDeleteTag = async (id: string) => {
+    try {
+      await api.deleteTag(id);
+      setTags((prev) => prev.filter((t) => t.id !== id));
+      if (selectedTagId === id) {
+        setSelectedTagId(undefined);
+      }
+      notify('Etiqueta eliminada.', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al eliminar etiqueta', 'error');
+    }
+  };
+
+  // Document CRUD & mutations
+  const handleUploadPdf = async (file: File) => {
+    setUploading(true);
+    try {
+      const { document: created } = await api.uploadDocument(file, {
+        ...(activeWorkspaceId ? { workspaceId: activeWorkspaceId } : {}),
+        ...(selectedCollectionId ? { collectionId: selectedCollectionId } : {}),
+      });
+      setDocuments((prev) => [created, ...prev]);
+      setActiveDocumentId(created.id);
+      setActiveDocument(created);
+      setCurrentPage(1);
+      setFileRevision((r) => r + 1);
+      notify(`Documento «${created.title}» subido.`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al subir PDF', 'error');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleUpdateActiveDocument = async (patch: UpdateDocumentInput) => {
+    if (!activeDocument) return;
+    const optimistic: Document = {
+      ...activeDocument,
+      ...(patch.title !== undefined ? { title: patch.title } : {}),
+      ...(patch.currentPage !== undefined ? { currentPage: patch.currentPage } : {}),
+      ...(patch.zoom !== undefined ? { zoom: patch.zoom } : {}),
+      ...(patch.readerTheme !== undefined ? { readerTheme: patch.readerTheme } : {}),
+      ...(patch.protectImages !== undefined ? { protectImages: patch.protectImages } : {}),
+      ...(patch.favorite !== undefined ? { favorite: patch.favorite } : {}),
+      ...(patch.archived !== undefined ? { archived: patch.archived } : {}),
+    };
+    syncDocumentInState(optimistic);
+
+    try {
+      const { document: saved } = await api.updateDocument(activeDocument.id, patch);
+      syncDocumentInState(saved);
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Error al guardar cambios del documento',
+        'error',
+      );
+    }
+  };
+
+  const handleChangePage = (page: number) => {
+    if (!activeDocument) return;
+    const clamped = Math.max(1, Math.min(activeDocument.pageCount, page));
+    setCurrentPage(clamped);
+    void handleUpdateActiveDocument({ currentPage: clamped });
+  };
+
+  const handleToggleDocFavorite = async (doc: Document) => {
+    try {
+      const { document: saved } = await api.updateDocument(doc.id, { favorite: !doc.favorite });
+      syncDocumentInState(saved);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al actualizar favorito', 'error');
+    }
+  };
+
+  const handleToggleDocArchive = async (doc: Document) => {
+    try {
+      const { document: saved } = await api.updateDocument(doc.id, { archived: !doc.archived });
+      syncDocumentInState(saved);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al actualizar archivo', 'error');
+    }
+  };
+
+  const handleToggleTagOnActiveDoc = async (tagId: string) => {
+    if (!activeDocument) return;
+    const existingIds = activeDocument.tags.map((t) => t.id);
+    const nextTagIds = existingIds.includes(tagId)
+      ? existingIds.filter((id) => id !== tagId)
+      : [...existingIds, tagId];
+    await handleUpdateActiveDocument({ tagIds: nextTagIds });
+  };
+
+  const handleDeleteDocument = async (doc: Document) => {
+    try {
+      await api.deleteDocument(doc.id);
+      setDocuments((prev) => {
+        const remaining = prev.filter((d) => d.id !== doc.id);
+        if (activeDocumentId === doc.id) {
+          setActiveDocumentId(remaining[0]?.id);
+        }
+        return remaining;
+      });
+      notify(`Documento «${doc.title}» eliminado.`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al eliminar documento', 'error');
+    }
+  };
+
+  // Annotations
+  const handleCreateAnnotation = async (input: CreateAnnotationInput) => {
+    if (!activeDocument) return;
+    try {
+      const { annotation } = await api.createAnnotation(activeDocument.id, input);
+      setAnnotations((prev) => [...prev, annotation]);
+      notify('Anotación guardada.', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al crear anotación', 'error');
+    }
+  };
+
+  const handleUpdateAnnotation = async (annotationId: string, input: UpdateAnnotationInput) => {
+    try {
+      const { annotation } = await api.updateAnnotation(annotationId, input);
+      setAnnotations((prev) => prev.map((a) => (a.id === annotation.id ? annotation : a)));
+      notify('Anotación actualizada.', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al actualizar anotación', 'error');
+    }
+  };
+
+  const handleDeleteAnnotation = async (annotationId: string) => {
+    try {
+      await api.deleteAnnotation(annotationId);
+      setAnnotations((prev) => prev.filter((a) => a.id !== annotationId));
+      notify('Anotación eliminada.', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al eliminar anotación', 'error');
+    }
+  };
+
+  const handleBurnAnnotations = async () => {
+    if (!activeDocument) return;
+    try {
+      const { document: updated, version } = await api.burnAnnotations(activeDocument.id);
+      syncDocumentInState(updated);
+      setVersions((prev) => [version, ...prev]);
+      setFileRevision((r) => r + 1);
+      notify(`Anotaciones quemadas en nueva versión v${version.versionNumber}.`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al quemar anotaciones', 'error');
+    }
+  };
+
+  // Notes & Backlinks
+  const handleCreateNote = async (input: {
+    documentId: string;
+    title: string;
+    markdown: string;
+  }): Promise<Note> => {
+    const { note } = await api.createNote(input);
+    setNotes((prev) => [note, ...prev]);
+    if (activeDocument) {
+      api
+        .listBacklinks(activeDocument.id)
+        .then((res) => setBacklinks(res.notes))
+        .catch(() => {});
+    }
+    notify('Nota creada.', 'success');
+    return note;
+  };
+
+  const handleUpdateNote = async (
+    noteId: string,
+    input: { title?: string; markdown?: string },
+  ): Promise<Note> => {
+    const { note } = await api.updateNote(noteId, input);
+    setNotes((prev) => prev.map((n) => (n.id === note.id ? note : n)));
+    if (activeDocument) {
+      api
+        .listBacklinks(activeDocument.id)
+        .then((res) => setBacklinks(res.notes))
+        .catch(() => {});
+    }
+    notify('Nota guardada.', 'success');
+    return note;
+  };
+
+  const handleDeleteNote = async (noteId: string) => {
+    await api.deleteNote(noteId);
+    setNotes((prev) => prev.filter((n) => n.id !== noteId));
+    if (activeDocument) {
+      api
+        .listBacklinks(activeDocument.id)
+        .then((res) => setBacklinks(res.notes))
+        .catch(() => {});
+    }
+    notify('Nota eliminada.', 'success');
+  };
+
+  const handleNavigatePdf = (docId: string, page: number) => {
+    if (activeDocument && activeDocument.id === docId) {
+      handleChangePage(page);
+      return;
+    }
+    pendingPageJumpRef.current = { docId, page };
+    setActiveDocumentId(docId);
+  };
+
+  // Page Studio & Workbench callbacks
+  const handleApplyPageStudio = async (input: PageStudioApplyInput) => {
+    if (!activeDocument) return;
+    try {
+      const { document: updated, version } = await api.applyPageStudio(activeDocument.id, input);
+      syncDocumentInState(updated);
+      setVersions((prev) => [version, ...prev]);
+      setCurrentPage((p) => Math.max(1, Math.min(updated.pageCount, p)));
+      setFileRevision((r) => r + 1);
+      notify(`Estudio de páginas aplicado (v${version.versionNumber}).`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al aplicar estudio de páginas', 'error');
+    }
+  };
+
+  const handleSplitFromStudio = async (range: string, title?: string) => {
+    if (!activeDocument) return;
+    try {
+      const { document: created } = await api.splitPdf(activeDocument.id, {
+        range,
+        ...(title ? { title } : {}),
+      });
+      setDocuments((prev) => [created, ...prev]);
+      setActiveDocumentId(created.id);
+      setActiveDocument(created);
+      setCurrentPage(1);
+      notify(`Documento extraído: «${created.title}».`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al dividir PDF', 'error');
+    }
+  };
+
+  const handleDocumentMutated = (updated: Document, version?: DocumentVersion) => {
+    syncDocumentInState(updated);
+    if (version) {
+      setVersions((prev) => [version, ...prev.filter((v) => v.id !== version.id)]);
+    }
+    setCurrentPage((p) => Math.max(1, Math.min(updated.pageCount, p)));
+    setFileRevision((r) => r + 1);
+  };
+
+  const handleDocumentCreated = (created: Document) => {
+    setDocuments((prev) => [created, ...prev]);
+    setActiveDocumentId(created.id);
+    setActiveDocument(created);
+    setCurrentPage(1);
+    setFileRevision((r) => r + 1);
+  };
+
+  const handleRestoreVersion = async (versionId: string) => {
+    if (!activeDocument) return;
+    const { document: updated, version } = await api.restoreVersion(activeDocument.id, versionId);
+    handleDocumentMutated(updated, version);
+    notify(`Versión restaurada (nueva v${version.versionNumber}).`, 'success');
+  };
+
+  // Shares
+  const handleCreateShare = async (input: CreateShareLinkInput) => {
+    if (!activeDocument) return;
+    try {
+      const { share } = await api.createShare(activeDocument.id, input);
+      setShares((prev) => [share, ...prev]);
+      notify('Enlace compartido creado.', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al crear enlace compartido', 'error');
+    }
+  };
+
+  const handleRevokeShare = async (shareId: string) => {
+    try {
+      await api.deleteShare(shareId);
+      setShares((prev) =>
+        prev.map((s) => (s.id === shareId ? { ...s, revokedAt: new Date().toISOString() } : s)),
+      );
+      notify('Enlace compartido revocado.', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Error al revocar enlace', 'error');
+    }
+  };
+
+  const activeFileUrl = activeDocument
+    ? api.getDocumentFileUrl(activeDocument.id, { cacheBust: fileRevision })
+    : '';
+
   return (
-    <main className="min-h-screen flex items-center justify-center p-8">
-      <div className="max-w-lg text-center space-y-2">
-        <h1 className="text-3xl font-bold tracking-tight">{OMNIPDF_APP_NAME}</h1>
-        <p className="text-slate-400">v{OMNIPDF_VERSION} — Plataforma todo-en-uno para PDFs</p>
-      </div>
-    </main>
+    <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100 lg:flex-row">
+      <LibrarySidebar
+        workspaces={workspaces}
+        activeWorkspaceId={activeWorkspaceId}
+        onSelectWorkspace={(id) => {
+          setActiveWorkspaceId(id);
+          setSelectedCollectionId(undefined);
+        }}
+        onCreateWorkspace={handleCreateWorkspace}
+        onDeleteWorkspace={handleDeleteWorkspace}
+        collections={collections}
+        selectedCollectionId={selectedCollectionId}
+        onSelectCollection={setSelectedCollectionId}
+        onCreateCollection={handleCreateCollection}
+        onDeleteCollection={handleDeleteCollection}
+        tags={tags}
+        selectedTagId={selectedTagId}
+        onSelectTag={setSelectedTagId}
+        onCreateTag={handleCreateTag}
+        onDeleteTag={handleDeleteTag}
+        filterFavorite={filterFavorite}
+        onToggleFavoriteFilter={() => setFilterFavorite((v) => !v)}
+        filterArchived={filterArchived}
+        onToggleArchivedFilter={() => setFilterArchived((v) => !v)}
+        ftsQuery={ftsQuery}
+        onFtsQueryChange={setFtsQuery}
+        ftsResults={ftsResults}
+        ftsLoading={ftsLoading}
+        documents={documents}
+        activeDocumentId={activeDocumentId}
+        onSelectDocument={(id) => {
+          setActiveDocumentId(id);
+          setHighlightImagesSection(false);
+        }}
+        onUploadPdf={handleUploadPdf}
+        uploading={uploading}
+        onToggleDocFavorite={handleToggleDocFavorite}
+        onToggleDocArchive={handleToggleDocArchive}
+        onDeleteDocument={handleDeleteDocument}
+        onQuickImagesToPdf={() => {
+          setActiveTab('workbench');
+          setHighlightImagesSection(true);
+        }}
+      />
+
+      {/* Main Content Area */}
+      <main className="flex min-w-0 flex-1 flex-col">
+        {/* Top bar: Active Document Info + 5 Main Tabs */}
+        <header className="border-b border-slate-800 bg-slate-900/75 px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              {activeDocument ? (
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <FileText className="h-4 w-4 shrink-0 text-indigo-400" />
+                    <h2 className="truncate text-base font-semibold text-white">
+                      {activeDocument.title}
+                    </h2>
+                    <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
+                      {activeDocument.pageCount} pág. · {formatBytes(activeDocument.sizeBytes)}
+                    </span>
+                    <a
+                      href={api.getDocumentFileUrl(activeDocument.id, { download: true })}
+                      download={activeDocument.originalFilename}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-slate-700"
+                    >
+                      <Download className="h-3 w-3" />
+                      <span>Descargar</span>
+                    </a>
+                  </div>
+
+                  {tags.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1">
+                      <TagIcon className="h-3 w-3 text-slate-500" />
+                      {tags.map((t) => {
+                        const assigned = activeDocument.tags.some((dt) => dt.id === t.id);
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => void handleToggleTagOnActiveDoc(t.id)}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition ${
+                              assigned
+                                ? 'border-indigo-400 bg-indigo-500/25 text-white'
+                                : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-700'
+                            }`}
+                          >
+                            <span
+                              className="h-1.5 w-1.5 rounded-full"
+                              style={{ backgroundColor: t.color }}
+                            />
+                            {t.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <p className="text-sm text-slate-400">
+                  Plataforma todo-en-uno para biblioteca, lectura cómoda, notas bidireccionales y
+                  workbench PDF
+                </p>
+              )}
+            </div>
+
+            {/* 5 Navigation Tabs */}
+            <nav aria-label="Vistas principales" className="flex flex-wrap gap-1">
+              {TAB_ITEMS.map((tab) => {
+                const Icon = tab.icon;
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    data-testid={tab.testId}
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => {
+                      setActiveTab(tab.id);
+                      if (tab.id !== 'workbench') {
+                        setHighlightImagesSection(false);
+                      }
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                      active
+                        ? 'bg-indigo-600 text-white shadow-sm'
+                        : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800 hover:text-white'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{tab.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+        </header>
+
+        {/* Feedback banner */}
+        {toast && (
+          <div
+            role="status"
+            className={`mx-4 mt-3 flex items-center justify-between rounded-lg border px-3 py-2 text-xs ${
+              toast.kind === 'error'
+                ? 'border-rose-500/40 bg-rose-500/15 text-rose-200'
+                : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+            }`}
+          >
+            <span>{toast.message}</span>
+            <button
+              type="button"
+              aria-label="Cerrar notificación"
+              onClick={() => setToast(null)}
+              className="ml-3 rounded p-0.5 hover:bg-white/10"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Active Tab Viewport */}
+        <div className="flex-1 overflow-y-auto p-4">
+          {activeTab === 'workbench' ? (
+            <WorkbenchTab
+              document={activeDocument ?? undefined}
+              documents={documents}
+              activeWorkspaceId={activeWorkspaceId}
+              versions={versions}
+              onDocumentMutated={handleDocumentMutated}
+              onDocumentCreated={handleDocumentCreated}
+              onRestoreVersion={handleRestoreVersion}
+              onNotify={notify}
+              highlightImagesSection={highlightImagesSection}
+            />
+          ) : !activeDocument ? (
+            <div className="mx-auto mt-10 max-w-lg space-y-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-8 text-center">
+              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-400">
+                <Upload className="h-6 w-6" />
+              </div>
+              <h2 className="text-lg font-semibold text-white">
+                Sube o selecciona un PDF para comenzar
+              </h2>
+              <p className="text-sm text-slate-400">
+                Organiza tu biblioteca con workspaces, colecciones y etiquetas, lee con 4 temas
+                cómodos, toma notas bidireccionales en Markdown o transforma páginas en el
+                Workbench.
+              </p>
+              <div className="flex justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('workbench');
+                    setHighlightImagesSection(true);
+                  }}
+                  className="rounded-lg border border-slate-700 bg-slate-800 px-3.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
+                >
+                  Crear PDF desde imágenes
+                </button>
+              </div>
+            </div>
+          ) : activeTab === 'reader' ? (
+            <ReaderTab
+              document={activeDocument}
+              fileUrl={activeFileUrl}
+              currentPage={currentPage}
+              onChangePage={handleChangePage}
+              annotations={annotations}
+              onUpdateDocument={handleUpdateActiveDocument}
+              onCreateAnnotation={handleCreateAnnotation}
+              onUpdateAnnotation={handleUpdateAnnotation}
+              onDeleteAnnotation={handleDeleteAnnotation}
+              onBurnAnnotations={handleBurnAnnotations}
+              onNotify={notify}
+            />
+          ) : activeTab === 'notes' ? (
+            <NotesTab
+              document={activeDocument}
+              fileUrl={activeFileUrl}
+              currentPage={currentPage}
+              onChangePage={handleChangePage}
+              annotations={annotations}
+              notes={notes}
+              backlinks={backlinks}
+              onCreateNote={handleCreateNote}
+              onUpdateNote={handleUpdateNote}
+              onDeleteNote={handleDeleteNote}
+              onNavigatePdf={handleNavigatePdf}
+            />
+          ) : activeTab === 'studio' ? (
+            <PageStudioTab
+              document={activeDocument}
+              fileUrl={activeFileUrl}
+              onApplyStudio={handleApplyPageStudio}
+              onSplitPdf={handleSplitFromStudio}
+            />
+          ) : (
+            <ShareTab
+              document={activeDocument}
+              shares={shares}
+              onCreateShare={handleCreateShare}
+              onRevokeShare={handleRevokeShare}
+              onNotify={notify}
+            />
+          )}
+        </div>
+      </main>
+    </div>
   );
 }
