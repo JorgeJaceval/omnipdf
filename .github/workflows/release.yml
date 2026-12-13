@@ -1,0 +1,66 @@
+name: Release — SemVer Tag & GitHub Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Verify, Package & Publish GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run full verification (lint, typecheck, build, 5 test tiers)
+        run: |
+          npm run format:check
+          npm run lint
+          npm run typecheck
+          npm run build
+          npm test
+          npx playwright install --with-deps chromium
+          npm run test:e2e
+
+      - name: Package release archive & SHA-256 checksum
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p release-dist
+          tar -czf "release-dist/omnipdf-${TAG}.tar.gz" \
+            package.json package-lock.json LICENSE README.md CHANGELOG.md Dockerfile docker-compose.yml \
+            packages/shared/package.json packages/shared/dist \
+            packages/pdf-engine/package.json packages/pdf-engine/dist \
+            apps/api/package.json apps/api/dist \
+            apps/web/package.json apps/web/dist
+          (cd release-dist && sha256sum "omnipdf-${TAG}.tar.gz" > "omnipdf-${TAG}.tar.gz.sha256")
+          cat "release-dist/omnipdf-${TAG}.tar.gz.sha256"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "release-dist/omnipdf-${TAG}.tar.gz" "release-dist/omnipdf-${TAG}.tar.gz.sha256" --clobber
+          else
+            gh release create "${TAG}" \
+              "release-dist/omnipdf-${TAG}.tar.gz" \
+              "release-dist/omnipdf-${TAG}.tar.gz.sha256" \
+              --title "OmniPDF ${TAG}" \
+              --generate-notes
+          fi

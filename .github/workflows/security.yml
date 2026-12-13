@@ -1,0 +1,46 @@
+name: Security & Adversarial Audit
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  schedule:
+    - cron: '0 6 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  security-audit:
+    name: Dependency Audit, Secret Check & Adversarial Suite
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check for committed secrets or private keys
+        run: |
+          if git grep -nE '(ghp_[A-Za-z0-9]{36}|AKIA[0-9A-Z]{16}|-----BEGIN (RSA|EC|OPENSSH) PRIVATE KEY-----)' -- . ':(exclude).github/workflows/security.yml'; then
+            echo "Potential secret detected in repository!"
+            exit 1
+          fi
+          echo "No hardcoded secret patterns detected."
+
+      - name: Dependency audit (high/critical production deps)
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Build shared packages
+        run: npm run build -w @omnipdf/shared && npm run build -w @omnipdf/pdf-engine
+
+      - name: Run Adversarial Security Tests
+        run: npm run test:adversarial
