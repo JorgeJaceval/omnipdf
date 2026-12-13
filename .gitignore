@@ -1,0 +1,39 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.js
+
+# Build outputs
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Runtime & local data
+data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+tmp/
+.tmp/
+
+# Logs & diagnostics
+logs/
+*.log
+npm-debug.log*
+playwright-report/
+test-results/
+blob-report/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
