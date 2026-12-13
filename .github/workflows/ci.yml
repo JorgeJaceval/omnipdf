@@ -1,0 +1,112 @@
+name: CI — Quality & 5-Tier Verification Pyramid
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Quality Gate (Lint, Format, Typecheck, Commits)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify Conventional Commits (PR)
+        if: github.event_name == 'pull_request'
+        run: npx commitlint --from "${{ github.event.pull_request.base.sha }}" --to "${{ github.event.pull_request.head.sha }}" --verbose
+
+      - name: Check formatting (Prettier)
+        run: npm run format:check
+
+      - name: Lint code (ESLint)
+        run: npm run lint
+
+      - name: Typecheck all workspaces
+        run: npm run typecheck
+
+  tests-pyramid:
+    name: Tests (Unit, Component, Integration, Regression, Adversarial)
+    runs-on: ubuntu-latest
+    needs: [quality]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build shared packages
+        run: npm run build -w @omnipdf/shared && npm run build -w @omnipdf/pdf-engine
+
+      - name: Run Unit Tests
+        run: npm run test:unit
+
+      - name: Run Component Tests
+        run: npm run test:component
+
+      - name: Run Integration Tests
+        run: npm run test:integration
+
+      - name: Run Regression Tests
+        run: npm run test:regression
+
+      - name: Run Adversarial & Security Tests
+        run: npm run test:adversarial
+
+  e2e:
+    name: End-to-End Tests (Playwright Chromium)
+    runs-on: ubuntu-latest
+    needs: [tests-pyramid]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build production bundles
+        run: npm run build
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E suite
+        run: npm run test:e2e
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7

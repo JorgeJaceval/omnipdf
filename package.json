@@ -1,0 +1,64 @@
+{
+  "name": "omnipdf",
+  "version": "0.1.0",
+  "private": true,
+  "description": "OmniPDF — All-in-one open-source PDF library, comfortable reader, bidirectional notes, page studio & PDF workbench",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/JorgeJaceval/omnipdf.git"
+  },
+  "engines": {
+    "node": ">=22.14.0"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "prepare": "husky || true",
+    "dev": "concurrently -n api,web -c cyan,magenta \"npm run dev -w @omnipdf/api\" \"npm run dev -w @omnipdf/web\"",
+    "build": "npm run build -w @omnipdf/shared && npm run build -w @omnipdf/pdf-engine && npm run build -w @omnipdf/api && npm run build -w @omnipdf/web",
+    "typecheck": "npm run typecheck -w @omnipdf/shared && npm run typecheck -w @omnipdf/pdf-engine && npm run typecheck -w @omnipdf/api && npm run typecheck -w @omnipdf/web",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "npm run test:unit && npm run test:component && npm run test:integration && npm run test:regression && npm run test:adversarial",
+    "test:unit": "vitest run packages/shared packages/pdf-engine --exclude \"**/*.adversarial.test.ts\"",
+    "test:component": "npm run test -w @omnipdf/web",
+    "test:integration": "vitest run apps/api/tests/integration",
+    "test:regression": "vitest run tests/regression",
+    "test:adversarial": "vitest run packages/pdf-engine/tests/adversarial tests/adversarial",
+    "test:e2e": "playwright test",
+    "test:all": "npm test && npm run build && npm run test:e2e",
+    "verify": "npm run format:check && npm run lint && npm run typecheck && npm run test:all"
+  },
+  "lint-staged": {
+    "*.{ts,tsx,js,mjs,cjs}": [
+      "eslint --fix",
+      "prettier --write"
+    ],
+    "*.{json,md,yml,yaml,css}": [
+      "prettier --write"
+    ]
+  },
+  "devDependencies": {
+    "@commitlint/cli": "^19.8.0",
+    "@commitlint/config-conventional": "^19.8.0",
+    "@eslint/js": "^9.23.0",
+    "@playwright/test": "^1.51.1",
+    "@types/node": "^22.14.0",
+    "@vitest/coverage-v8": "^3.1.1",
+    "concurrently": "^9.1.2",
+    "eslint": "^9.23.0",
+    "eslint-plugin-react-hooks": "^5.2.0",
+    "globals": "^16.0.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^15.5.0",
+    "prettier": "^3.5.3",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.28.0",
+    "vitest": "^3.1.1"
+  }
+}
