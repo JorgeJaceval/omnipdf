@@ -99,6 +99,14 @@ export function errorMiddleware(
     return;
   }
 
+  if (
+    err instanceof Error &&
+    /malformed part header|unexpected end of form|multipart: boundary not found/i.test(err.message)
+  ) {
+    res.status(400).json({ error: 'Invalid multipart request' });
+    return;
+  }
+
   console.error('[OmniPDF API] Unhandled error:', err instanceof Error ? err.message : String(err));
   res.status(500).json({ error: 'Internal server error' });
 }
