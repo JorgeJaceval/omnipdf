@@ -317,10 +317,10 @@ export function SafeMarkdown({ markdown, onNavigatePdf, className = '' }: SafeMa
   return <div className={`space-y-2.5 ${className}`}>{blocks}</div>;
 }
 
-// Safely renders FTS5 snippets that may contain <mark>...</mark> markers using pure React nodes.
+// Safely renders FTS5 snippets that may contain <mark>...</mark> or [...] markers using pure React nodes.
 export function SafeSearchSnippet({ snippet }: { snippet: string }) {
   const parts: ReactNode[] = [];
-  const markRe = /<mark>([\s\S]*?)<\/mark>/gi;
+  const markRe = /(?:<mark>([\s\S]*?)<\/mark>|\[([^[\]]+)\])/gi;
   let lastIndex = 0;
   let idx = 0;
   let match: RegExpExecArray | null;
@@ -331,7 +331,7 @@ export function SafeSearchSnippet({ snippet }: { snippet: string }) {
     }
     parts.push(
       <mark key={`m-${idx}`} className="rounded bg-amber-400/30 px-0.5 text-amber-100">
-        {match[1] ?? ''}
+        {match[1] ?? match[2] ?? ''}
       </mark>,
     );
     idx += 1;
