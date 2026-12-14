@@ -4,6 +4,7 @@ import path from 'node:path';
 import request from 'supertest';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApp } from '../../src/app.js';
+import { resolveJournalMode } from '../../src/db.js';
 import { createTestApp, type TestAppContext } from './helpers.js';
 
 describe('@omnipdf/api health, OpenAPI, security, and SPA fallback', () => {
@@ -122,6 +123,51 @@ describe('@omnipdf/api health, OpenAPI, security, and SPA fallback', () => {
       (app.locals.closeDb as () => void)();
       if (dataDir) {
         fs.rmSync(dataDir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('serves PWA manifest and service worker with no-cache headers and supports DELETE journal mode', async () => {
+    const prevSite = process.env.WEBSITE_SITE_NAME;
+    const prevJournal = process.env.OMNIPDF_SQLITE_JOURNAL;
+    try {
+      process.env.WEBSITE_SITE_NAME = 'omnipdf-azure-test';
+      delete process.env.OMNIPDF_SQLITE_JOURNAL;
+      expect(resolveJournalMode('/home/data/omnipdf')).toBe('DELETE');
+      expect(resolveJournalMode('/tmp/omnipdf')).toBe('WAL');
+
+      process.env.OMNIPDF_SQLITE_JOURNAL = 'DELETE';
+      const staticDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnipdf-pwa-static-'));
+      tempDirs.push(staticDir);
+      fs.writeFileSync(path.join(staticDir, 'index.html'), '<!doctype html><html></html>', 'utf-8');
+      fs.writeFileSync(
+        path.join(staticDir, 'manifest.webmanifest'),
+        JSON.stringify({ short_name: 'OmniPDF', display: 'standalone' }),
+        'utf-8',
+      );
+      fs.writeFileSync(path.join(staticDir, 'sw.js'), 'self.addEventListener("fetch", () => {});');
+
+      const ctx = createTestApp({ staticDir });
+      contexts.push(ctx);
+
+      const manifestRes = await request(ctx.app).get('/manifest.webmanifest');
+      expect(manifestRes.status).toBe(200);
+      expect(manifestRes.headers['cache-control']).toBe('no-cache');
+      expect(manifestRes.headers['content-type']).toContain('application/manifest+json');
+
+      const swRes = await request(ctx.app).get('/sw.js');
+      expect(swRes.status).toBe(200);
+      expect(swRes.headers['cache-control']).toBe('no-cache');
+    } finally {
+      if (prevSite === undefined) {
+        delete process.env.WEBSITE_SITE_NAME;
+      } else {
+        process.env.WEBSITE_SITE_NAME = prevSite;
+      }
+      if (prevJournal === undefined) {
+        delete process.env.OMNIPDF_SQLITE_JOURNAL;
+      } else {
+        process.env.OMNIPDF_SQLITE_JOURNAL = prevJournal;
       }
     }
   });

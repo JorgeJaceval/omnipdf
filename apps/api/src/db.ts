@@ -131,13 +131,28 @@ CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(
 );
 `;
 
+export function resolveJournalMode(resolvedDir: string): 'WAL' | 'DELETE' {
+  const explicit = process.env.OMNIPDF_SQLITE_JOURNAL?.trim().toUpperCase();
+  if (explicit === 'DELETE') {
+    return 'DELETE';
+  }
+  if (explicit === 'WAL') {
+    return 'WAL';
+  }
+  if (Boolean(process.env.WEBSITE_SITE_NAME) && resolvedDir.startsWith('/home')) {
+    return 'DELETE';
+  }
+  return 'WAL';
+}
+
 export function initDatabase(dataDir: string): DatabaseHandle {
   const resolvedDir = path.resolve(dataDir);
   fs.mkdirSync(resolvedDir, { recursive: true });
   const dbPath = path.join(resolvedDir, 'omnipdf.sqlite');
 
+  const journalMode = resolveJournalMode(resolvedDir);
   const db = new DatabaseSync(dbPath);
-  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec(`PRAGMA journal_mode = ${journalMode};`);
   db.exec('PRAGMA foreign_keys = ON;');
   db.exec('PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA_SQL);
@@ -160,17 +175,19 @@ export function initDatabase(dataDir: string): DatabaseHandle {
       return;
     }
     closed = true;
-    try {
-      db.exec('PRAGMA busy_timeout = 10000;');
-    } catch {
-      // Ignore busy_timeout update errors during shutdown.
-    }
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (journalMode === 'WAL') {
       try {
-        db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
-        break;
+        db.exec('PRAGMA busy_timeout = 10000;');
       } catch {
-        // Retry transient WAL checkpoint locks on Windows before closing.
+        // Ignore busy_timeout update errors during shutdown.
+      }
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        try {
+          db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+          break;
+        } catch {
+          // Retry transient WAL checkpoint locks on Windows before closing.
+        }
       }
     }
     db.close();

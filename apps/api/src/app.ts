@@ -110,6 +110,9 @@ export function createApp(options: AppOptions = {}): Express {
   };
 
   const app = express();
+  if (process.env.TRUST_PROXY === '1' || Boolean(process.env.WEBSITE_SITE_NAME)) {
+    app.set('trust proxy', 1);
+  }
   app.locals.closeDb = () => dbHandle.close();
   app.locals.dataDir = dataDir;
 
@@ -125,6 +128,7 @@ export function createApp(options: AppOptions = {}): Express {
           imgSrc: ["'self'", 'data:', 'blob:'],
           connectSrc: ["'self'", 'blob:', 'data:'],
           workerSrc: ["'self'", 'blob:'],
+          manifestSrc: ["'self'"],
           fontSrc: ["'self'", 'data:'],
           objectSrc: ["'none'"],
           baseUri: ["'self'"],
@@ -208,7 +212,19 @@ export function createApp(options: AppOptions = {}): Express {
 
   if (options.staticDir && fs.existsSync(options.staticDir)) {
     const resolvedStatic = path.resolve(options.staticDir);
-    app.use(express.static(resolvedStatic));
+    app.use(
+      express.static(resolvedStatic, {
+        setHeaders(res, filePath) {
+          const base = path.basename(filePath).toLowerCase();
+          if (base === 'sw.js' || base === 'manifest.webmanifest') {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+          if (base === 'manifest.webmanifest') {
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+          }
+        },
+      }),
+    );
     app.get('*', (req, res, next) => {
       if (req.path.startsWith('/api/')) {
         next();
