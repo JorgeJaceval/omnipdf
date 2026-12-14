@@ -29,7 +29,7 @@ test.describe('OmniPDF E2E — PWA installability & manifest/service worker deli
     const swRes = await request.get('/sw.js');
     expect(swRes.status()).toBe(200);
     expect(swRes.headers()['cache-control']).toBe('no-cache');
-    expect(await swRes.text()).toContain('omnipdf-shell-v1');
+    expect(await swRes.text()).toContain('omnipdf-shell-v2');
 
     await page.goto('/');
     await expect(page.locator('link[rel="manifest"]')).toHaveAttribute(

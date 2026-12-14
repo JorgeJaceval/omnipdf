@@ -11,12 +11,15 @@ import { initDatabase } from './db.js';
 import { asyncHandler, errorMiddleware } from './errors.js';
 import { buildOpenApiSpec } from './openapi.js';
 import { createAnnotationsRouter } from './routes/annotations.js';
+import { createChatGptRouter } from './routes/chatgpt.js';
 import { createDocumentsRouter } from './routes/documents.js';
 import { createLibraryRouter } from './routes/library.js';
+import { createMcpRouter } from './routes/mcp.js';
 import { createNotesRouter } from './routes/notes.js';
 import { createSharesRouter } from './routes/shares.js';
 import { createWorkbenchRouter } from './routes/workbench.js';
 import type { AppContext } from './services/documents.js';
+import type { RemotePdfFetcher } from './services/remoteFetch.js';
 import { createBlobStorage } from './storage.js';
 
 export interface AppOptions {
@@ -26,6 +29,7 @@ export interface AppOptions {
   publicShareRateLimitMax?: number;
   allowedOrigins?: string[];
   ocrRecognizer?: OcrRecognizer;
+  remotePdfFetcher?: RemotePdfFetcher;
 }
 
 const DEFAULT_ALLOWED_ORIGINS = [
@@ -107,6 +111,9 @@ export function createApp(options: AppOptions = {}): Express {
     db: dbHandle.db,
     storage,
     ...(options.ocrRecognizer !== undefined ? { ocrRecognizer: options.ocrRecognizer } : {}),
+    ...(options.remotePdfFetcher !== undefined
+      ? { remotePdfFetcher: options.remotePdfFetcher }
+      : {}),
   };
 
   const app = express();
@@ -151,7 +158,15 @@ export function createApp(options: AppOptions = {}): Express {
       callback(null, { origin: false });
     }),
   );
-  app.use(express.json({ limit: '2mb' }));
+  const defaultJsonParser = express.json({ limit: '2mb' });
+  const largeUploadJsonParser = express.json({ limit: '15mb' });
+  app.use((req, res, next) => {
+    if (req.path === '/api/chatgpt/upload' || req.path === '/mcp') {
+      largeUploadJsonParser(req, res, next);
+      return;
+    }
+    defaultJsonParser(req, res, next);
+  });
 
   const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
   const rateLimitMax = options.rateLimitMax ?? (isTestEnv ? 10000 : 200);
@@ -205,10 +220,23 @@ export function createApp(options: AppOptions = {}): Express {
   app.use('/api', createNotesRouter(ctx));
   app.use('/api', createSharesRouter(ctx));
   app.use('/api', createWorkbenchRouter(ctx));
+  app.use('/api', createChatGptRouter(ctx));
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found' });
   });
+
+  app.use(
+    '/mcp',
+    rateLimit({
+      windowMs: 60 * 1000,
+      limit: rateLimitMax,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      message: { error: 'Too many MCP requests, please try again later.' },
+    }),
+  );
+  app.use(createMcpRouter(ctx));
 
   if (options.staticDir && fs.existsSync(options.staticDir)) {
     const resolvedStatic = path.resolve(options.staticDir);
@@ -226,7 +254,7 @@ export function createApp(options: AppOptions = {}): Express {
       }),
     );
     app.get('*', (req, res, next) => {
-      if (req.path.startsWith('/api/')) {
+      if (req.path.startsWith('/api/') || req.path === '/mcp') {
         next();
         return;
       }

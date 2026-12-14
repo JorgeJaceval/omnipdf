@@ -115,8 +115,23 @@ export function parseHexColor(hex: string): RGB {
   );
 }
 
+export function normalizeTypographyForWinAnsi(text: string): string {
+  return text
+    .replace(/\u00A0/g, ' ')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, '-')
+    .replace(/\u2026/g, '...')
+    .replace(/\u2022/g, '-')
+    .replace(/\u2192/g, '->')
+    .replace(/\u2190/g, '<-')
+    .replace(/\u2264/g, '<=')
+    .replace(/\u2265/g, '>=')
+    .replace(/[\u2713\u2714]/g, '[ok]');
+}
+
 export function toWinAnsiSafeText(text: string, font: PDFFont): string {
-  const cleaned = text.replace(/\r?\n/g, ' ');
+  const cleaned = normalizeTypographyForWinAnsi(text.replace(/\r?\n/g, ' '));
   try {
     font.encodeText(cleaned);
     return cleaned;

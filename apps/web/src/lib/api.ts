@@ -28,6 +28,7 @@ import type {
   UpdateNoteInput,
   WatermarkInput,
   Workspace,
+  ChatGptUploadInput,
 } from '@omnipdf/shared';
 
 export class ApiError extends Error {
@@ -78,6 +79,23 @@ export interface PublicShareResponse {
   share: ShareLink;
   document: Document;
   annotations: Annotation[];
+}
+
+export interface ChatGptStatusResponse {
+  enabled: boolean;
+  authRequired: boolean;
+  openApiUrl: string;
+  uploadUrl: string;
+  mcpUrl: string;
+  privacyUrl?: string;
+}
+
+export interface ChatGptUploadResponse {
+  document: Document;
+  documents: Document[];
+  readerUrl: string;
+  mobileReaderUrl: string;
+  shareUrl?: string;
 }
 
 function buildQuery(params: Record<string, string | boolean | undefined>): string {
@@ -512,6 +530,20 @@ export const api = {
     return requestJson(`/api/documents/${encodeURIComponent(documentId)}/workbench/ocr`, {
       method: 'POST',
       body: JSON.stringify(input),
+    });
+  },
+
+  // ChatGPT Connector
+  getChatGptStatus(): Promise<ChatGptStatusResponse> {
+    return requestJson('/api/chatgpt/status');
+  },
+
+  uploadViaChatGpt(input: ChatGptUploadInput, apiToken?: string): Promise<ChatGptUploadResponse> {
+    const trimmedToken = apiToken?.trim();
+    return requestJson('/api/chatgpt/upload', {
+      method: 'POST',
+      body: JSON.stringify(input),
+      ...(trimmedToken ? { headers: { Authorization: `Bearer ${trimmedToken}` } } : {}),
     });
   },
 };

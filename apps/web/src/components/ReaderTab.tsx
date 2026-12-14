@@ -1,15 +1,20 @@
-import { useEffect, useState } from 'react';
-import type { FormEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { FormEvent, TouchEvent as ReactTouchEvent } from 'react';
 import {
+  AlignLeft,
   ChevronLeft,
   ChevronRight,
   Download,
+  FileImage,
   Flame,
   Highlighter,
+  Maximize2,
+  Minimize2,
   MousePointer2,
   PenTool,
   Plus,
   Shield,
+  SlidersHorizontal,
   Square,
   StickyNote,
   Trash2,
@@ -27,9 +32,15 @@ import type {
   UpdateAnnotationInput,
   UpdateDocumentInput,
 } from '@omnipdf/shared';
-import { api } from '../lib/api';
-import { ANNOTATION_TYPE_LABELS, triggerTextDownload } from '../lib/format';
+import { api, type ExtractedPageText } from '../lib/api';
+import {
+  ANNOTATION_TYPE_LABELS,
+  getReaderThemePresentation,
+  triggerTextDownload,
+} from '../lib/format';
 import { PdfCanvasViewer } from './PdfCanvasViewer';
+
+export type ReadingMode = 'pdf' | 'reflow';
 
 export interface ReaderTabProps {
   document: Document;
@@ -37,6 +48,7 @@ export interface ReaderTabProps {
   currentPage: number;
   onChangePage: (page: number) => void;
   annotations: Annotation[];
+  initialReadingMode?: ReadingMode;
   onUpdateDocument: (patch: UpdateDocumentInput) => Promise<void>;
   onCreateAnnotation: (input: CreateAnnotationInput) => Promise<void>;
   onUpdateAnnotation: (annotationId: string, input: UpdateAnnotationInput) => Promise<void>;
@@ -61,12 +73,17 @@ const TOOL_ICONS: Record<AnnotationType, typeof Highlighter> = {
   signature: PenTool,
 };
 
+function isNarrowViewport(): boolean {
+  return typeof window !== 'undefined' && window.innerWidth < 768;
+}
+
 export function ReaderTab({
   document: doc,
   fileUrl,
   currentPage,
   onChangePage,
   annotations,
+  initialReadingMode = 'pdf',
   onUpdateDocument,
   onCreateAnnotation,
   onUpdateAnnotation,
@@ -82,11 +99,67 @@ export function ReaderTab({
   const [editingText, setEditingText] = useState('');
   const [burning, setBurning] = useState(false);
 
+  // Comfortable mobile reading state
+  const [readingMode, setReadingMode] = useState<ReadingMode>(initialReadingMode);
+  const [fitWidth, setFitWidth] = useState<boolean>(() => isNarrowViewport());
+  const [reflowFontSize, setReflowFontSize] = useState<number>(18);
+  const [zenMode, setZenMode] = useState(false);
+  const [mobileAnnotationsOpen, setMobileAnnotationsOpen] = useState(false);
+  const [textPages, setTextPages] = useState<ExtractedPageText[] | null>(null);
+  const [textCacheKey, setTextCacheKey] = useState('');
+  const [textLoading, setTextLoading] = useState(false);
+  const [textError, setTextError] = useState<string | null>(null);
+  const reflowTouchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    setReadingMode(initialReadingMode);
+  }, [initialReadingMode, doc.id]);
+
   useEffect(() => {
     setJumpValue(String(currentPage));
   }, [currentPage]);
 
+  const currentCacheKey = `${doc.id}:${fileUrl}`;
+
+  useEffect(() => {
+    if (readingMode !== 'reflow') {
+      return;
+    }
+    if (textCacheKey === currentCacheKey && textPages !== null) {
+      return;
+    }
+    let cancelled = false;
+    setTextLoading(true);
+    setTextError(null);
+
+    api
+      .getDocumentText(doc.id)
+      .then((res) => {
+        if (!cancelled) {
+          setTextPages(res.pages);
+          setTextCacheKey(currentCacheKey);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setTextError(
+            err instanceof Error ? err.message : 'No se pudo extraer texto para lectura fluida.',
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setTextLoading(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [readingMode, doc.id, currentCacheKey, textCacheKey, textPages]);
+
   const progressPct = Math.round((currentPage / Math.max(1, doc.pageCount)) * 100);
+  const presentation = getReaderThemePresentation(doc.readerTheme, doc.protectImages);
 
   const handleStepPage = (delta: number) => {
     const next = Math.max(1, Math.min(doc.pageCount, currentPage + delta));
@@ -173,12 +246,243 @@ export function ReaderTab({
     setEditingText('');
   };
 
+  const handleReflowTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1) {
+      reflowTouchStartRef.current = null;
+      return;
+    }
+    const t = e.touches[0];
+    if (t) {
+      reflowTouchStartRef.current = { x: t.clientX, y: t.clientY };
+    }
+  };
+
+  const handleReflowTouchEnd = (e: ReactTouchEvent<HTMLDivElement>) => {
+    if (!reflowTouchStartRef.current) return;
+    const t = e.changedTouches[0];
+    const start = reflowTouchStartRef.current;
+    reflowTouchStartRef.current = null;
+    if (!t) return;
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (Math.abs(dx) >= 60 && Math.abs(dy) <= 45) {
+      if (dx < 0) {
+        handleStepPage(1);
+      } else {
+        handleStepPage(-1);
+      }
+    }
+  };
+
+  const activePageText =
+    textCacheKey === currentCacheKey
+      ? (textPages?.find((p) => p.pageNumber === currentPage)?.text ?? '')
+      : currentPage === 1
+        ? (doc.extractedText ?? '')
+        : '';
+  const paragraphs = activePageText
+    .split(/\n{2,}|\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+  const renderReaderStage = () => {
+    if (readingMode === 'reflow') {
+      return (
+        <div
+          data-testid="reader-reflow-stage"
+          data-theme={doc.readerTheme}
+          onTouchStart={handleReflowTouchStart}
+          onTouchEnd={handleReflowTouchEnd}
+          className={`min-h-[460px] rounded-xl border border-slate-800 p-3 transition-colors sm:min-h-[560px] sm:p-6 ${presentation.stageClass}`}
+        >
+          <div
+            className={`mx-auto max-w-2xl rounded-2xl p-5 shadow-xl ring-1 sm:p-8 ${presentation.reflowSurfaceClass}`}
+          >
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 border-b border-current/15 pb-3">
+              <span className="text-xs font-semibold opacity-75">
+                {doc.title} · Pág. {currentPage} / {doc.pageCount}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="reflow-font-decrease"
+                  aria-label="Reducir tamaño de letra"
+                  onClick={() => setReflowFontSize((s) => Math.max(14, s - 2))}
+                  className="rounded-md border border-current/20 px-2 py-0.5 text-xs font-semibold hover:bg-current/10"
+                >
+                  A-
+                </button>
+                <span
+                  data-testid="reflow-font-size"
+                  className="min-w-[36px] text-center text-xs opacity-80"
+                >
+                  {reflowFontSize}px
+                </span>
+                <button
+                  type="button"
+                  data-testid="reflow-font-increase"
+                  aria-label="Aumentar tamaño de letra"
+                  onClick={() => setReflowFontSize((s) => Math.min(28, s + 2))}
+                  className="rounded-md border border-current/20 px-2 py-0.5 text-xs font-semibold hover:bg-current/10"
+                >
+                  A+
+                </button>
+              </div>
+            </div>
+
+            {textLoading ? (
+              <p className="py-12 text-center text-sm opacity-75">
+                Preparando texto cómodo para pantalla móvil...
+              </p>
+            ) : textError ? (
+              <div className="space-y-3 py-8 text-center">
+                <p className="text-sm text-rose-500">{textError}</p>
+                <button
+                  type="button"
+                  onClick={() => setReadingMode('pdf')}
+                  className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white"
+                >
+                  Volver a Vista PDF
+                </button>
+              </div>
+            ) : paragraphs.length === 0 ? (
+              <div className="space-y-3 py-10 text-center">
+                <p className="text-sm opacity-80">
+                  Esta página no contiene texto seleccionable (puede ser una imagen escaneada).
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setReadingMode('pdf')}
+                  className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white"
+                >
+                  Ver página en Vista PDF
+                </button>
+              </div>
+            ) : (
+              <article
+                className="space-y-4 leading-relaxed tracking-normal break-words"
+                style={{ fontSize: `${reflowFontSize}px`, lineHeight: 1.72 }}
+              >
+                {paragraphs.map((para, idx) => (
+                  <p key={`${currentPage}-${idx}`}>{para}</p>
+                ))}
+              </article>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <PdfCanvasViewer
+        fileUrl={fileUrl}
+        pageNumber={currentPage}
+        totalPages={doc.pageCount}
+        zoom={doc.zoom}
+        theme={doc.readerTheme}
+        protectImages={doc.protectImages}
+        annotations={annotations}
+        activeTool={activeTool}
+        activeColor={activeColor}
+        annotationText={annotationText}
+        fitWidth={fitWidth}
+        onSwipePrev={() => handleStepPage(-1)}
+        onSwipeNext={() => handleStepPage(1)}
+        onCreateAnnotation={onCreateAnnotation}
+      />
+    );
+  };
+
+  if (zenMode) {
+    return (
+      <div
+        data-testid="zen-reader-overlay"
+        className="fixed inset-0 z-50 flex flex-col bg-slate-950 text-slate-100"
+      >
+        <div className="flex-1 overflow-y-auto p-2 sm:p-4">{renderReaderStage()}</div>
+
+        <div className="border-t border-slate-800 bg-slate-900/95 px-3 py-2.5 backdrop-blur-sm">
+          <div className="mx-auto flex max-w-2xl flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="Página anterior"
+                disabled={currentPage <= 1}
+                onClick={() => handleStepPage(-1)}
+                className="inline-flex min-h-[40px] items-center justify-center rounded-lg border border-slate-700 bg-slate-800 px-3 text-slate-100 disabled:opacity-40"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <span
+                data-testid="reader-page-indicator"
+                className="min-w-[92px] text-center text-xs font-semibold text-white"
+              >
+                Página {currentPage} / {doc.pageCount}
+              </span>
+              <button
+                type="button"
+                aria-label="Página siguiente"
+                disabled={currentPage >= doc.pageCount}
+                onClick={() => handleStepPage(1)}
+                className="inline-flex min-h-[40px] items-center justify-center rounded-lg border border-slate-700 bg-slate-800 px-3 text-slate-100 disabled:opacity-40"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setReadingMode((m) => (m === 'pdf' ? 'reflow' : 'pdf'))}
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-xs font-medium text-slate-100"
+              >
+                {readingMode === 'pdf' ? (
+                  <>
+                    <AlignLeft className="h-3.5 w-3.5 text-indigo-400" />
+                    <span>Texto</span>
+                  </>
+                ) : (
+                  <>
+                    <FileImage className="h-3.5 w-3.5 text-indigo-400" />
+                    <span>PDF</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const idx = READER_THEMES.indexOf(doc.readerTheme);
+                  const next = READER_THEMES[(idx + 1) % READER_THEMES.length] ?? 'light';
+                  handleThemeSelect(next);
+                }}
+                className="inline-flex min-h-[38px] items-center rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-xs font-medium text-slate-100"
+              >
+                {THEME_LABELS[doc.readerTheme]}
+              </button>
+
+              <button
+                type="button"
+                data-testid="zen-reader-toggle"
+                onClick={() => setZenMode(false)}
+                className="inline-flex min-h-[38px] items-center gap-1 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white"
+              >
+                <Minimize2 className="h-3.5 w-3.5" />
+                <span>Salir</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-4">
-      {/* Reader Navigation, Zoom & Themes Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/80 p-3">
+    <div className="space-y-3 pb-16 md:space-y-4 md:pb-0">
+      {/* Reader Navigation, Mode, Zoom & Themes Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-800 bg-slate-900/80 p-2.5 sm:p-3">
         {/* Page controls */}
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           <button
             type="button"
             aria-label="Página anterior"
@@ -191,7 +495,7 @@ export function ReaderTab({
 
           <span
             data-testid="reader-page-indicator"
-            className="min-w-[104px] text-center text-xs font-semibold text-white"
+            className="min-w-[96px] text-center text-xs font-semibold text-white sm:min-w-[104px]"
           >
             Página {currentPage} / {doc.pageCount}
           </span>
@@ -214,7 +518,7 @@ export function ReaderTab({
               aria-label="Ir a página"
               value={jumpValue}
               onChange={(e) => setJumpValue(e.target.value)}
-              className="w-14 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-center text-xs text-white focus:border-indigo-500 focus:outline-none"
+              className="w-12 rounded-md border border-slate-700 bg-slate-950 px-1.5 py-1 text-center text-xs text-white focus:border-indigo-500 focus:outline-none sm:w-14 sm:px-2"
             />
             <button
               type="submit"
@@ -225,30 +529,90 @@ export function ReaderTab({
           </form>
         </div>
 
-        {/* Zoom controls */}
-        <div className="flex items-center gap-1.5">
+        {/* Reading Mode (PDF vs Texto cómodo) + Fit-Width + Zoom + Immersive */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950 p-0.5">
+            <button
+              type="button"
+              data-testid="reader-mode-pdf"
+              aria-pressed={readingMode === 'pdf'}
+              onClick={() => setReadingMode('pdf')}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
+                readingMode === 'pdf'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <FileImage className="h-3.5 w-3.5" />
+              <span>PDF</span>
+            </button>
+            <button
+              type="button"
+              data-testid="reader-mode-reflow"
+              aria-pressed={readingMode === 'reflow'}
+              onClick={() => setReadingMode('reflow')}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
+                readingMode === 'reflow'
+                  ? 'bg-indigo-600 text-white'
+                  : 'text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              <AlignLeft className="h-3.5 w-3.5" />
+              <span>Texto cómodo</span>
+            </button>
+          </div>
+
+          {readingMode === 'pdf' && (
+            <>
+              <button
+                type="button"
+                data-testid="fit-width-toggle"
+                aria-pressed={fitWidth}
+                onClick={() => setFitWidth((v) => !v)}
+                className={`rounded-lg border px-2 py-1 text-xs font-medium transition ${
+                  fitWidth
+                    ? 'border-indigo-500 bg-indigo-600/25 text-indigo-200'
+                    : 'border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                Ajustar ancho
+              </button>
+
+              <button
+                type="button"
+                aria-label="Alejar zoom"
+                onClick={() => handleZoomChange(doc.zoom - 0.15)}
+                className="rounded-lg border border-slate-700 bg-slate-800 p-1.5 text-slate-200 hover:bg-slate-700"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleZoomChange(1)}
+                className="min-w-[48px] rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-medium text-slate-200 hover:border-indigo-500"
+              >
+                {Math.round(doc.zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                aria-label="Acercar zoom"
+                onClick={() => handleZoomChange(doc.zoom + 0.15)}
+                className="rounded-lg border border-slate-700 bg-slate-800 p-1.5 text-slate-200 hover:bg-slate-700"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+            </>
+          )}
+
           <button
             type="button"
-            aria-label="Alejar zoom"
-            onClick={() => handleZoomChange(doc.zoom - 0.15)}
-            className="rounded-lg border border-slate-700 bg-slate-800 p-1.5 text-slate-200 hover:bg-slate-700"
+            data-testid="zen-reader-toggle"
+            onClick={() => setZenMode(true)}
+            title="Lectura inmersiva a pantalla completa"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700"
           >
-            <ZoomOut className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => handleZoomChange(1)}
-            className="min-w-[54px] rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs font-medium text-slate-200 hover:border-indigo-500"
-          >
-            {Math.round(doc.zoom * 100)}%
-          </button>
-          <button
-            type="button"
-            aria-label="Acercar zoom"
-            onClick={() => handleZoomChange(doc.zoom + 0.15)}
-            className="rounded-lg border border-slate-700 bg-slate-800 p-1.5 text-slate-200 hover:bg-slate-700"
-          >
-            <ZoomIn className="h-3.5 w-3.5" />
+            <Maximize2 className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Inmersivo</span>
           </button>
         </div>
 
@@ -264,7 +628,7 @@ export function ReaderTab({
                   data-testid={`theme-${theme}`}
                   aria-pressed={active}
                   onClick={() => handleThemeSelect(theme)}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                  className={`rounded-md px-2 py-1 text-xs font-medium transition sm:px-2.5 ${
                     active
                       ? 'bg-indigo-600 text-white shadow-sm'
                       : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -287,6 +651,15 @@ export function ReaderTab({
             <Shield className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
             <span>Proteger imágenes</span>
           </label>
+
+          <button
+            type="button"
+            onClick={() => setMobileAnnotationsOpen((v) => !v)}
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 md:hidden"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5 text-indigo-400" />
+            <span>Anotar ({annotations.length})</span>
+          </button>
         </div>
       </div>
 
@@ -304,8 +677,12 @@ export function ReaderTab({
         </div>
       </div>
 
-      {/* Annotation Tools Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/70 p-2.5">
+      {/* Annotation Tools Bar (always visible on md+, collapsible on mobile) */}
+      <div
+        className={`${
+          mobileAnnotationsOpen ? 'flex' : 'hidden md:flex'
+        } flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/70 p-2.5`}
+      >
         <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
@@ -326,7 +703,10 @@ export function ReaderTab({
               <button
                 key={type}
                 type="button"
-                onClick={() => setActiveTool(type)}
+                onClick={() => {
+                  setActiveTool(type);
+                  setReadingMode('pdf');
+                }}
                 className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition ${
                   active
                     ? 'bg-indigo-600 text-white'
@@ -361,24 +741,14 @@ export function ReaderTab({
 
       {/* Viewer + Annotations Sidebar */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-        <div className="xl:col-span-8">
-          <PdfCanvasViewer
-            fileUrl={fileUrl}
-            pageNumber={currentPage}
-            totalPages={doc.pageCount}
-            zoom={doc.zoom}
-            theme={doc.readerTheme}
-            protectImages={doc.protectImages}
-            annotations={annotations}
-            activeTool={activeTool}
-            activeColor={activeColor}
-            annotationText={annotationText}
-            onCreateAnnotation={onCreateAnnotation}
-          />
-        </div>
+        <div className="xl:col-span-8">{renderReaderStage()}</div>
 
-        {/* Annotations Side Panel */}
-        <aside className="flex flex-col space-y-3 rounded-xl border border-slate-800 bg-slate-900/80 p-3.5 xl:col-span-4">
+        {/* Annotations Side Panel (collapsible on mobile) */}
+        <aside
+          className={`${
+            mobileAnnotationsOpen ? 'flex' : 'hidden md:flex'
+          } flex-col space-y-3 rounded-xl border border-slate-800 bg-slate-900/80 p-3.5 xl:col-span-4`}
+        >
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold text-white">Anotaciones ({annotations.length})</h2>
             <div className="flex items-center gap-1">
@@ -510,6 +880,60 @@ export function ReaderTab({
             <span>{burning ? 'Quemando anotaciones...' : 'Quemar anotaciones en PDF'}</span>
           </button>
         </aside>
+      </div>
+
+      {/* Ergonomic sticky mobile bottom controls */}
+      <div className="fixed right-3 bottom-3 left-3 z-20 flex items-center justify-between gap-2 rounded-2xl border border-slate-700/90 bg-slate-900/95 px-3 py-2 shadow-2xl backdrop-blur-md md:hidden">
+        <button
+          type="button"
+          aria-label="Página anterior móvil"
+          disabled={currentPage <= 1}
+          onClick={() => handleStepPage(-1)}
+          className="inline-flex min-h-[40px] min-w-[44px] items-center justify-center rounded-xl bg-slate-800 text-white disabled:opacity-40"
+        >
+          <ChevronLeft className="h-5 w-5" />
+        </button>
+
+        <span className="text-xs font-semibold text-slate-100">
+          {currentPage} / {doc.pageCount}
+        </span>
+
+        <button
+          type="button"
+          aria-label="Página siguiente móvil"
+          disabled={currentPage >= doc.pageCount}
+          onClick={() => handleStepPage(1)}
+          className="inline-flex min-h-[40px] min-w-[44px] items-center justify-center rounded-xl bg-slate-800 text-white disabled:opacity-40"
+        >
+          <ChevronRight className="h-5 w-5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setReadingMode((m) => (m === 'pdf' ? 'reflow' : 'pdf'))}
+          className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-indigo-500/40 bg-indigo-500/20 px-2.5 text-xs font-semibold text-indigo-100"
+        >
+          {readingMode === 'pdf' ? (
+            <>
+              <AlignLeft className="h-3.5 w-3.5" />
+              <span>Texto</span>
+            </>
+          ) : (
+            <>
+              <FileImage className="h-3.5 w-3.5" />
+              <span>PDF</span>
+            </>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setZenMode(true)}
+          aria-label="Abrir lectura inmersiva móvil"
+          className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl bg-indigo-600 text-white"
+        >
+          <Maximize2 className="h-4 w-4" />
+        </button>
       </div>
     </div>
   );

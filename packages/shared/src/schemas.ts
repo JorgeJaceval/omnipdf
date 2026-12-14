@@ -319,3 +319,64 @@ export const SearchResultSchema = z.object({
   updatedAt: z.string().min(1),
 });
 export type SearchResult = z.infer<typeof SearchResultSchema>;
+
+function emptyStringToUndefined(value: unknown): unknown {
+  if (value === null || value === undefined) {
+    return undefined;
+  }
+  if (typeof value === 'string' && value.trim().length === 0) {
+    return undefined;
+  }
+  return value;
+}
+
+const OptionalTrimmedString = (maxLength: number) =>
+  z.preprocess(emptyStringToUndefined, z.string().trim().min(1).max(maxLength).optional());
+
+const OptionalUrlString = z.preprocess(
+  emptyStringToUndefined,
+  z.string().trim().url().max(4096).optional(),
+);
+
+export const OpenAiFileRefSchema = z.object({
+  name: OptionalTrimmedString(255),
+  id: OptionalTrimmedString(255),
+  mime_type: OptionalTrimmedString(120),
+  download_link: z.string().trim().url().max(4096),
+});
+export type OpenAiFileRef = z.infer<typeof OpenAiFileRefSchema>;
+
+export const ChatGptUploadSchema = z
+  .object({
+    openaiFileIdRefs: z.array(OpenAiFileRefSchema).max(10).optional(),
+    pdfUrl: OptionalUrlString,
+    pdfBase64: z.preprocess(
+      emptyStringToUndefined,
+      z.string().trim().min(16).max(20_000_000).optional(),
+    ),
+    markdown: z.preprocess(emptyStringToUndefined, z.string().min(1).max(500_000).optional()),
+    text: z.preprocess(emptyStringToUndefined, z.string().min(1).max(500_000).optional()),
+    title: OptionalTrimmedString(255),
+    filename: OptionalTrimmedString(255),
+    workspaceId: OptionalTrimmedString(120),
+    workspaceName: OptionalTrimmedString(120),
+    collectionId: OptionalTrimmedString(120),
+    collectionName: OptionalTrimmedString(120),
+    tagNames: z.array(z.string().trim().min(1).max(64)).max(15).optional(),
+    createShareLink: z.boolean().optional(),
+    mobileOptimized: z.boolean().optional(),
+  })
+  .refine(
+    (data) =>
+      Boolean(data.openaiFileIdRefs && data.openaiFileIdRefs.length > 0) ||
+      Boolean(data.pdfUrl) ||
+      Boolean(data.pdfBase64) ||
+      Boolean(data.markdown) ||
+      Boolean(data.text),
+    {
+      message:
+        'Provide at least one upload source: openaiFileIdRefs, pdfUrl, pdfBase64, markdown, or text',
+    },
+  );
+export type ChatGptUploadInput = z.input<typeof ChatGptUploadSchema>;
+export type ChatGptUploadParsed = z.infer<typeof ChatGptUploadSchema>;

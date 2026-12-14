@@ -31,6 +31,7 @@ export interface ReaderThemePresentation {
   stageClass: string;
   pageFilter: string;
   surfaceClass: string;
+  reflowSurfaceClass: string;
 }
 
 export function getReaderThemePresentation(
@@ -46,6 +47,7 @@ export function getReaderThemePresentation(
           ? 'sepia(0.22) brightness(0.97) contrast(0.98)'
           : 'sepia(0.38) brightness(0.95) contrast(0.95)',
         surfaceClass: 'bg-[#f7f0e1] ring-amber-900/20',
+        reflowSurfaceClass: 'bg-[#f7f0e1] text-stone-900 ring-amber-900/20',
       };
     case 'dark':
       return {
@@ -55,6 +57,7 @@ export function getReaderThemePresentation(
           ? 'brightness(0.82) contrast(1.06) sepia(0.06)'
           : 'invert(0.9) hue-rotate(180deg) contrast(0.95)',
         surfaceClass: 'bg-slate-900 ring-slate-700',
+        reflowSurfaceClass: 'bg-slate-900 text-slate-100 ring-slate-700',
       };
     case 'inverted':
       return {
@@ -64,6 +67,7 @@ export function getReaderThemePresentation(
           ? 'brightness(0.76) contrast(1.12) saturate(0.85)'
           : 'invert(1) hue-rotate(180deg)',
         surfaceClass: 'bg-zinc-950 ring-zinc-700',
+        reflowSurfaceClass: 'bg-black text-zinc-100 ring-zinc-700',
       };
     case 'light':
     default:
@@ -72,6 +76,7 @@ export function getReaderThemePresentation(
         stageClass: 'bg-slate-200/80 text-slate-900',
         pageFilter: 'none',
         surfaceClass: 'bg-white ring-slate-300',
+        reflowSurfaceClass: 'bg-white text-slate-900 ring-slate-300',
       };
   }
 }

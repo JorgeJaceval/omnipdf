@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   assertValidPdfBuffer,
@@ -7,22 +7,31 @@ import {
   type OcrRecognizer,
   type PdfInspectionResult,
 } from '@omnipdf/pdf-engine';
-import type { Document, DocumentVersion, Tag } from '@omnipdf/shared';
+import {
+  ANNOTATION_COLORS,
+  type Document,
+  type DocumentVersion,
+  type ShareLink,
+  type Tag,
+} from '@omnipdf/shared';
 import { deleteDocumentFts, upsertDocumentFts, withTransaction } from '../db.js';
 import { badRequest, notFound, toBadRequest } from '../errors.js';
 import {
   mapDocument,
   mapDocumentVersion,
+  mapShareLink,
   mapTag,
   sanitizeFilename,
   type DbRow,
 } from '../mappers.js';
 import type { BlobStorage } from '../storage.js';
+import type { RemotePdfFetcher } from './remoteFetch.js';
 
 export interface AppContext {
   readonly db: DatabaseSync;
   readonly storage: BlobStorage;
   readonly ocrRecognizer?: OcrRecognizer;
+  readonly remotePdfFetcher?: RemotePdfFetcher;
 }
 
 export interface CreateDocumentFromPdfParams {
@@ -448,4 +457,161 @@ export function deleteWorkspaceWithCleanup(ctx: AppContext, workspaceId: string)
   });
 
   cleanupUnreferencedBlobs(ctx, candidateHashes);
+}
+
+export function resolveOrCreateWorkspaceId(
+  db: DatabaseSync,
+  workspaceId?: string,
+  workspaceName?: string,
+): string {
+  if (workspaceId && workspaceId.trim().length > 0) {
+    const trimmed = workspaceId.trim();
+    ensureWorkspaceExists(db, trimmed);
+    return trimmed;
+  }
+
+  if (workspaceName && workspaceName.trim().length > 0) {
+    const trimmedName = workspaceName.trim().slice(0, 120);
+    const existing = db
+      .prepare(
+        'SELECT id FROM workspaces WHERE LOWER(name) = LOWER(?) ORDER BY created_at ASC LIMIT 1',
+      )
+      .get(trimmedName) as DbRow | undefined;
+    if (existing && typeof existing.id === 'string') {
+      return existing.id;
+    }
+
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    db.prepare('INSERT INTO workspaces (id, name, created_at) VALUES (?, ?, ?)').run(
+      id,
+      trimmedName,
+      now,
+    );
+    return id;
+  }
+
+  return getDefaultWorkspaceId(db);
+}
+
+export function resolveOrCreateCollectionId(
+  db: DatabaseSync,
+  workspaceId: string,
+  collectionId?: string,
+  collectionName?: string,
+): string | undefined {
+  if (collectionId && collectionId.trim().length > 0) {
+    const trimmed = collectionId.trim();
+    ensureCollectionExists(db, trimmed, workspaceId);
+    return trimmed;
+  }
+
+  if (collectionName && collectionName.trim().length > 0) {
+    const trimmedName = collectionName.trim().slice(0, 120);
+    const existing = db
+      .prepare(
+        'SELECT id FROM collections WHERE workspace_id = ? AND LOWER(name) = LOWER(?) ORDER BY created_at ASC LIMIT 1',
+      )
+      .get(workspaceId, trimmedName) as DbRow | undefined;
+    if (existing && typeof existing.id === 'string') {
+      return existing.id;
+    }
+
+    const id = randomUUID();
+    const now = new Date().toISOString();
+    db.prepare(
+      'INSERT INTO collections (id, workspace_id, name, parent_id, created_at) VALUES (?, ?, ?, NULL, ?)',
+    ).run(id, workspaceId, trimmedName, now);
+    return id;
+  }
+
+  return undefined;
+}
+
+export function attachTagsByNames(db: DatabaseSync, documentId: string, tagNames: string[]): void {
+  const uniqueNames: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of tagNames) {
+    const trimmed = raw.trim().slice(0, 64);
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      uniqueNames.push(trimmed);
+    }
+  }
+
+  if (uniqueNames.length === 0) {
+    return;
+  }
+
+  const now = new Date().toISOString();
+  const countRow = db.prepare('SELECT COUNT(*) AS count FROM tags').get() as DbRow | undefined;
+  let colorIndex = Number(countRow?.count ?? 0);
+
+  withTransaction(db, () => {
+    for (const name of uniqueNames) {
+      const row = db
+        .prepare('SELECT id FROM tags WHERE LOWER(name) = LOWER(?) ORDER BY created_at ASC LIMIT 1')
+        .get(name) as DbRow | undefined;
+      let tagId = typeof row?.id === 'string' ? row.id : undefined;
+
+      if (!tagId) {
+        tagId = randomUUID();
+        const color = ANNOTATION_COLORS[colorIndex % ANNOTATION_COLORS.length] ?? '#fef08a';
+        colorIndex += 1;
+        db.prepare('INSERT INTO tags (id, name, color, created_at) VALUES (?, ?, ?, ?)').run(
+          tagId,
+          name,
+          color,
+          now,
+        );
+      }
+
+      db.prepare('INSERT OR IGNORE INTO document_tags (document_id, tag_id) VALUES (?, ?)').run(
+        documentId,
+        tagId,
+      );
+    }
+  });
+}
+
+export function createShareLinkRecord(
+  db: DatabaseSync,
+  params: {
+    documentId: string;
+    title?: string;
+    expiresAt?: string;
+    allowAnnotations?: boolean;
+    allowDownload?: boolean;
+  },
+): ShareLink {
+  requireDocumentById(db, params.documentId);
+  if (params.expiresAt !== undefined && Number.isNaN(Date.parse(params.expiresAt))) {
+    throw badRequest('Invalid expiresAt timestamp');
+  }
+
+  const shareId = randomUUID();
+  const token = randomBytes(24).toString('base64url');
+  const now = new Date().toISOString();
+
+  db.prepare(
+    `
+    INSERT INTO share_links (
+      id, document_id, token, title, expires_at, revoked_at, allow_annotations, allow_download, created_at
+    ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)
+  `,
+  ).run(
+    shareId,
+    params.documentId,
+    token,
+    params.title ?? null,
+    params.expiresAt ?? null,
+    params.allowAnnotations ? 1 : 0,
+    (params.allowDownload ?? true) ? 1 : 0,
+    now,
+  );
+
+  const row = db.prepare('SELECT * FROM share_links WHERE id = ?').get(shareId) as DbRow;
+  return mapShareLink(row);
 }

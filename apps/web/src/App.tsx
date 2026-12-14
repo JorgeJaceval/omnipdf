@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
+  Bot,
   Check,
   Download,
   FileText,
   Layers,
+  Menu,
   NotebookPen,
   Share2,
   Smartphone,
@@ -32,11 +34,12 @@ import type {
 import { api } from './lib/api';
 import { formatBytes } from './lib/format';
 import { usePwaInstall } from './lib/pwa';
+import { ChatGptConnectModal } from './components/ChatGptConnectModal';
 import { LibrarySidebar } from './components/LibrarySidebar';
 import { NotesTab } from './components/NotesTab';
 import { PageStudioTab } from './components/PageStudioTab';
 import { PublicShareView } from './components/PublicShareView';
-import { ReaderTab } from './components/ReaderTab';
+import { ReaderTab, type ReadingMode } from './components/ReaderTab';
 import { ShareTab } from './components/ShareTab';
 import { WorkbenchTab } from './components/WorkbenchTab';
 
@@ -45,6 +48,26 @@ type AppTab = 'reader' | 'notes' | 'studio' | 'workbench' | 'share';
 interface ToastState {
   message: string;
   kind: 'success' | 'error';
+}
+
+interface InitialReaderQuery {
+  docId?: string;
+  readingMode: ReadingMode;
+  page?: number;
+}
+
+function parseInitialReaderQuery(search: string): InitialReaderQuery {
+  const params = new URLSearchParams(search);
+  const docId = params.get('doc')?.trim() || undefined;
+  const readingMode: ReadingMode = params.get('mode') === 'reflow' ? 'reflow' : 'pdf';
+  const rawPage = params.get('page');
+  const parsedPage = rawPage ? Number.parseInt(rawPage, 10) : Number.NaN;
+  const page = Number.isInteger(parsedPage) && parsedPage >= 1 ? parsedPage : undefined;
+  return {
+    ...(docId !== undefined ? { docId } : {}),
+    readingMode,
+    ...(page !== undefined ? { page } : {}),
+  };
 }
 
 function extractShareToken(pathname: string): string | null {
@@ -76,8 +99,14 @@ export function App() {
 }
 
 function OmniPdfWorkspaceApp() {
+  const [initialQuery] = useState<InitialReaderQuery>(() =>
+    parseInitialReaderQuery(window.location.search),
+  );
   const [activeTab, setActiveTab] = useState<AppTab>('reader');
+  const [preferredReadingMode] = useState<ReadingMode>(initialQuery.readingMode);
   const [highlightImagesSection, setHighlightImagesSection] = useState(false);
+  const [chatGptModalOpen, setChatGptModalOpen] = useState(false);
+  const [mobileLibraryOpen, setMobileLibraryOpen] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
   const { canPrompt, isInstalled, promptInstall } = usePwaInstall();
 
@@ -99,7 +128,7 @@ function OmniPdfWorkspaceApp() {
   const [ftsLoading, setFtsLoading] = useState(false);
 
   // Active document state
-  const [activeDocumentId, setActiveDocumentId] = useState<string | undefined>(undefined);
+  const [activeDocumentId, setActiveDocumentId] = useState<string | undefined>(initialQuery.docId);
   const [activeDocument, setActiveDocument] = useState<Document | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [fileRevision, setFileRevision] = useState(0);
@@ -109,7 +138,12 @@ function OmniPdfWorkspaceApp() {
   const [backlinks, setBacklinks] = useState<Note[]>([]);
   const [shares, setShares] = useState<ShareLink[]>([]);
 
-  const pendingPageJumpRef = useRef<{ docId: string; page: number } | null>(null);
+  const pendingPageJumpRef = useRef<{ docId: string; page: number } | null>(
+    initialQuery.docId && initialQuery.page
+      ? { docId: initialQuery.docId, page: initialQuery.page }
+      : null,
+  );
+  const deepLinkDocIdRef = useRef<string | undefined>(initialQuery.docId);
   const documentsRef = useRef<Document[]>([]);
   documentsRef.current = documents;
 
@@ -239,6 +273,14 @@ function OmniPdfWorkspaceApp() {
       setNotes(notesRes.notes);
       setBacklinks(backlinksRes.notes);
       setShares(sharesRes.shares);
+
+      if (deepLinkDocIdRef.current === docId) {
+        deepLinkDocIdRef.current = undefined;
+        const targetWorkspaceId = detailRes.document.workspaceId;
+        if (targetWorkspaceId) {
+          setActiveWorkspaceId((prev) => (prev === targetWorkspaceId ? prev : targetWorkspaceId));
+        }
+      }
 
       const pending = pendingPageJumpRef.current;
       if (pending && pending.docId === docId) {
@@ -382,6 +424,7 @@ function OmniPdfWorkspaceApp() {
       setActiveDocument(created);
       setCurrentPage(1);
       setFileRevision((r) => r + 1);
+      setMobileLibraryOpen(false);
       notify(`Documento «${created.title}» subido.`, 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Error al subir PDF', 'error');
@@ -607,11 +650,20 @@ function OmniPdfWorkspaceApp() {
   };
 
   const handleDocumentCreated = (created: Document) => {
-    setDocuments((prev) => [created, ...prev]);
+    setDocuments((prev) => [created, ...prev.filter((d) => d.id !== created.id)]);
     setActiveDocumentId(created.id);
     setActiveDocument(created);
     setCurrentPage(1);
     setFileRevision((r) => r + 1);
+    if (created.workspaceId && created.workspaceId !== activeWorkspaceId) {
+      setActiveWorkspaceId(created.workspaceId);
+    }
+    if (created.workspaceId && !workspaces.some((w) => w.id === created.workspaceId)) {
+      api
+        .listWorkspaces()
+        .then((wsRes) => setWorkspaces(wsRes.workspaces))
+        .catch(() => {});
+    }
   };
 
   const handleRestoreVersion = async (versionId: string) => {
@@ -651,7 +703,18 @@ function OmniPdfWorkspaceApp() {
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100 lg:flex-row">
+      {mobileLibraryOpen && (
+        <div
+          aria-hidden="true"
+          onClick={() => setMobileLibraryOpen(false)}
+          className="fixed inset-0 z-30 bg-slate-950/70 backdrop-blur-xs lg:hidden"
+        />
+      )}
+
       <LibrarySidebar
+        mobileOpen={mobileLibraryOpen}
+        onCloseMobile={() => setMobileLibraryOpen(false)}
+        onOpenChatGpt={() => setChatGptModalOpen(true)}
         workspaces={workspaces}
         activeWorkspaceId={activeWorkspaceId}
         onSelectWorkspace={(id) => {
@@ -683,6 +746,7 @@ function OmniPdfWorkspaceApp() {
         onSelectDocument={(id) => {
           setActiveDocumentId(id);
           setHighlightImagesSection(false);
+          setMobileLibraryOpen(false);
         }}
         onUploadPdf={handleUploadPdf}
         uploading={uploading}
@@ -692,73 +756,90 @@ function OmniPdfWorkspaceApp() {
         onQuickImagesToPdf={() => {
           setActiveTab('workbench');
           setHighlightImagesSection(true);
+          setMobileLibraryOpen(false);
         }}
       />
 
       {/* Main Content Area */}
       <main className="flex min-w-0 flex-1 flex-col">
-        {/* Top bar: Active Document Info + 5 Main Tabs */}
-        <header className="border-b border-slate-800 bg-slate-900/75 px-4 py-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              {activeDocument ? (
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <FileText className="h-4 w-4 shrink-0 text-indigo-400" />
-                    <h2 className="truncate text-base font-semibold text-white">
-                      {activeDocument.title}
-                    </h2>
-                    <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
-                      {activeDocument.pageCount} pág. · {formatBytes(activeDocument.sizeBytes)}
-                    </span>
-                    <a
-                      href={api.getDocumentFileUrl(activeDocument.id, { download: true })}
-                      download={activeDocument.originalFilename}
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-slate-700"
-                    >
-                      <Download className="h-3 w-3" />
-                      <span>Descargar</span>
-                    </a>
-                  </div>
+        {/* Top bar: Mobile Menu + Active Document Info + 5 Main Tabs + ChatGPT + PWA */}
+        <header className="border-b border-slate-800 bg-slate-900/75 px-3 py-2.5 sm:px-4 sm:py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
+            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+              <button
+                type="button"
+                data-testid="mobile-library-toggle"
+                aria-label="Abrir biblioteca"
+                onClick={() => setMobileLibraryOpen(true)}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-100 hover:bg-slate-700 lg:hidden"
+              >
+                <Menu className="h-4 w-4 text-indigo-400" aria-hidden="true" />
+                <span>OmniPDF</span>
+              </button>
 
-                  {tags.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1">
-                      <TagIcon className="h-3 w-3 text-slate-500" />
-                      {tags.map((t) => {
-                        const assigned = activeDocument.tags.some((dt) => dt.id === t.id);
-                        return (
-                          <button
-                            key={t.id}
-                            type="button"
-                            onClick={() => void handleToggleTagOnActiveDoc(t.id)}
-                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition ${
-                              assigned
-                                ? 'border-indigo-400 bg-indigo-500/25 text-white'
-                                : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-700'
-                            }`}
-                          >
-                            <span
-                              className="h-1.5 w-1.5 rounded-full"
-                              style={{ backgroundColor: t.color }}
-                            />
-                            {t.name}
-                          </button>
-                        );
-                      })}
+              <div className="min-w-0 flex-1">
+                {activeDocument ? (
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <FileText className="h-4 w-4 shrink-0 text-indigo-400" />
+                      <h2 className="truncate text-base font-semibold text-white">
+                        {activeDocument.title}
+                      </h2>
+                      <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300">
+                        {activeDocument.pageCount} pág. · {formatBytes(activeDocument.sizeBytes)}
+                      </span>
+                      <a
+                        href={api.getDocumentFileUrl(activeDocument.id, { download: true })}
+                        download={activeDocument.originalFilename}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-0.5 text-[11px] text-slate-200 hover:bg-slate-700"
+                      >
+                        <Download className="h-3 w-3" />
+                        <span>Descargar</span>
+                      </a>
                     </div>
-                  )}
-                </div>
-              ) : (
-                <p className="text-sm text-slate-400">
-                  Plataforma todo-en-uno para biblioteca, lectura cómoda, notas bidireccionales y
-                  workbench PDF
-                </p>
-              )}
+
+                    {tags.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1">
+                        <TagIcon className="h-3 w-3 text-slate-500" />
+                        {tags.map((t) => {
+                          const assigned = activeDocument.tags.some((dt) => dt.id === t.id);
+                          return (
+                            <button
+                              key={t.id}
+                              type="button"
+                              onClick={() => void handleToggleTagOnActiveDoc(t.id)}
+                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition ${
+                                assigned
+                                  ? 'border-indigo-400 bg-indigo-500/25 text-white'
+                                  : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-700'
+                              }`}
+                            >
+                              <span
+                                className="h-1.5 w-1.5 rounded-full"
+                                style={{ backgroundColor: t.color }}
+                              />
+                              {t.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="hidden text-sm text-slate-400 sm:block">
+                    Plataforma todo-en-uno para biblioteca, lectura cómoda, notas bidireccionales y
+                    workbench PDF
+                  </p>
+                )}
+              </div>
             </div>
 
-            {/* 5 Navigation Tabs + PWA Install */}
-            <div className="flex flex-wrap items-center gap-2">
-              <nav aria-label="Vistas principales" className="flex flex-wrap gap-1">
+            {/* 5 Navigation Tabs + ChatGPT + PWA Install */}
+            <div className="flex w-full flex-wrap items-center justify-between gap-2 lg:w-auto lg:justify-end">
+              <nav
+                aria-label="Vistas principales"
+                className="flex flex-nowrap gap-1 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0"
+              >
                 {TAB_ITEMS.map((tab) => {
                   const Icon = tab.icon;
                   const active = activeTab === tab.id;
@@ -774,7 +855,7 @@ function OmniPdfWorkspaceApp() {
                           setHighlightImagesSection(false);
                         }
                       }}
-                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition sm:px-3 ${
                         active
                           ? 'bg-indigo-600 text-white shadow-sm'
                           : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -787,40 +868,52 @@ function OmniPdfWorkspaceApp() {
                 })}
               </nav>
 
-              {isInstalled ? (
-                <span
-                  data-testid="pwa-installed-badge"
-                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-200"
-                >
-                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>App instalada</span>
-                </span>
-              ) : (
+              <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  data-testid="install-pwa-btn"
-                  onClick={() => {
-                    void promptInstall().then((outcome) => {
-                      if (outcome === 'accepted') {
-                        notify('OmniPDF instalada como aplicación.');
-                      } else if (outcome === 'manual') {
-                        notify(
-                          'Para instalar como App: usa el icono "Instalar" en la barra de Chrome/Edge o "Agregar a pantalla de inicio" en móvil.',
-                        );
-                      }
-                    });
-                  }}
-                  title={
-                    canPrompt
-                      ? 'Instalar OmniPDF como aplicación de escritorio o móvil'
-                      : 'Cómo instalar OmniPDF como App (PWA)'
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/50 bg-indigo-500/15 px-2.5 py-1.5 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/30"
+                  data-testid="open-chatgpt-modal-btn"
+                  onClick={() => setChatGptModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/50 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/30"
                 >
-                  <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Instalar App</span>
+                  <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>ChatGPT</span>
                 </button>
-              )}
+
+                {isInstalled ? (
+                  <span
+                    data-testid="pwa-installed-badge"
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-200"
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>App instalada</span>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="install-pwa-btn"
+                    onClick={() => {
+                      void promptInstall().then((outcome) => {
+                        if (outcome === 'accepted') {
+                          notify('OmniPDF instalada como aplicación.');
+                        } else if (outcome === 'manual') {
+                          notify(
+                            'Para instalar como App: usa el icono "Instalar" en la barra de Chrome/Edge o "Agregar a pantalla de inicio" en móvil.',
+                          );
+                        }
+                      });
+                    }}
+                    title={
+                      canPrompt
+                        ? 'Instalar OmniPDF como aplicación de escritorio o móvil'
+                        : 'Cómo instalar OmniPDF como App (PWA)'
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/50 bg-indigo-500/15 px-2.5 py-1.5 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/30"
+                  >
+                    <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Instalar App</span>
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </header>
@@ -874,7 +967,23 @@ function OmniPdfWorkspaceApp() {
                 cómodos, toma notas bidireccionales en Markdown o transforma páginas en el
                 Workbench.
               </p>
-              <div className="flex justify-center gap-2 pt-1">
+              <div className="flex flex-wrap justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setChatGptModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-500"
+                >
+                  <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Conectar ChatGPT o pegar texto</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMobileLibraryOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/50 bg-indigo-500/15 px-3.5 py-2 text-xs font-semibold text-indigo-200 hover:bg-indigo-500/25 lg:hidden"
+                >
+                  <Menu className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Abrir biblioteca</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -894,6 +1003,7 @@ function OmniPdfWorkspaceApp() {
               currentPage={currentPage}
               onChangePage={handleChangePage}
               annotations={annotations}
+              initialReadingMode={preferredReadingMode}
               onUpdateDocument={handleUpdateActiveDocument}
               onCreateAnnotation={handleCreateAnnotation}
               onUpdateAnnotation={handleUpdateAnnotation}
@@ -933,6 +1043,17 @@ function OmniPdfWorkspaceApp() {
           )}
         </div>
       </main>
+
+      <ChatGptConnectModal
+        open={chatGptModalOpen}
+        onClose={() => setChatGptModalOpen(false)}
+        onDocumentCreated={(doc) => {
+          handleDocumentCreated(doc);
+          setActiveTab('reader');
+          setMobileLibraryOpen(false);
+        }}
+        onNotify={notify}
+      />
     </div>
   );
 }
