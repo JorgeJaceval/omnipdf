@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="OmniPDF">
+  <defs>
+    <linearGradient id="omnipdf-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4f46e5" />
+      <stop offset="100%" stop-color="#312e81" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#omnipdf-bg)" />
+  <path
+    d="M156 104h144l88 88v216a24 24 0 0 1-24 24H156a24 24 0 0 1-24-24V128a24 24 0 0 1 24-24z"
+    fill="#f8fafc"
+  />
+  <path d="M300 104v72a16 16 0 0 0 16 16h72z" fill="#c7d2fe" />
+  <rect x="176" y="224" width="160" height="22" rx="11" fill="#4f46e5" />
+  <rect x="176" y="270" width="160" height="20" rx="10" fill="#94a3b8" />
+  <rect x="176" y="314" width="112" height="20" rx="10" fill="#94a3b8" />
+  <path d="M196 104h48v96l-24-18-24 18V104z" fill="#f59e0b" />
+</svg>

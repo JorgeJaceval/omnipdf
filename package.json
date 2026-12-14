@@ -31,6 +31,7 @@
     "test:adversarial": "vitest run packages/pdf-engine/tests/adversarial tests/adversarial",
     "test:e2e": "playwright test",
     "test:all": "npm test && npm run build && npm run test:e2e",
+    "azure:package": "node scripts/build-azure-bundle.mjs",
     "verify": "npm run format:check && npm run lint && npm run typecheck && npm run test:all"
   },
   "lint-staged": {

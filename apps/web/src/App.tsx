@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
+  Check,
   Download,
   FileText,
   Layers,
   NotebookPen,
   Share2,
+  Smartphone,
   Tag as TagIcon,
   Upload,
   Wrench,
@@ -29,6 +31,7 @@ import type {
 } from '@omnipdf/shared';
 import { api } from './lib/api';
 import { formatBytes } from './lib/format';
+import { usePwaInstall } from './lib/pwa';
 import { LibrarySidebar } from './components/LibrarySidebar';
 import { NotesTab } from './components/NotesTab';
 import { PageStudioTab } from './components/PageStudioTab';
@@ -76,6 +79,7 @@ function OmniPdfWorkspaceApp() {
   const [activeTab, setActiveTab] = useState<AppTab>('reader');
   const [highlightImagesSection, setHighlightImagesSection] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const { canPrompt, isInstalled, promptInstall } = usePwaInstall();
 
   // Library state
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
@@ -752,35 +756,72 @@ function OmniPdfWorkspaceApp() {
               )}
             </div>
 
-            {/* 5 Navigation Tabs */}
-            <nav aria-label="Vistas principales" className="flex flex-wrap gap-1">
-              {TAB_ITEMS.map((tab) => {
-                const Icon = tab.icon;
-                const active = activeTab === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    data-testid={tab.testId}
-                    aria-current={active ? 'page' : undefined}
-                    onClick={() => {
-                      setActiveTab(tab.id);
-                      if (tab.id !== 'workbench') {
-                        setHighlightImagesSection(false);
+            {/* 5 Navigation Tabs + PWA Install */}
+            <div className="flex flex-wrap items-center gap-2">
+              <nav aria-label="Vistas principales" className="flex flex-wrap gap-1">
+                {TAB_ITEMS.map((tab) => {
+                  const Icon = tab.icon;
+                  const active = activeTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      data-testid={tab.testId}
+                      aria-current={active ? 'page' : undefined}
+                      onClick={() => {
+                        setActiveTab(tab.id);
+                        if (tab.id !== 'workbench') {
+                          setHighlightImagesSection(false);
+                        }
+                      }}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                        active
+                          ? 'bg-indigo-600 text-white shadow-sm'
+                          : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800 hover:text-white'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{tab.label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+
+              {isInstalled ? (
+                <span
+                  data-testid="pwa-installed-badge"
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-xs font-medium text-emerald-200"
+                >
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>App instalada</span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="install-pwa-btn"
+                  onClick={() => {
+                    void promptInstall().then((outcome) => {
+                      if (outcome === 'accepted') {
+                        notify('OmniPDF instalada como aplicación.');
+                      } else if (outcome === 'manual') {
+                        notify(
+                          'Para instalar como App: usa el icono "Instalar" en la barra de Chrome/Edge o "Agregar a pantalla de inicio" en móvil.',
+                        );
                       }
-                    }}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                      active
-                        ? 'bg-indigo-600 text-white shadow-sm'
-                        : 'bg-slate-800/80 text-slate-300 hover:bg-slate-800 hover:text-white'
-                    }`}
-                  >
-                    <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{tab.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
+                    });
+                  }}
+                  title={
+                    canPrompt
+                      ? 'Instalar OmniPDF como aplicación de escritorio o móvil'
+                      : 'Cómo instalar OmniPDF como App (PWA)'
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/50 bg-indigo-500/15 px-2.5 py-1.5 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/30"
+                >
+                  <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Instalar App</span>
+                </button>
+              )}
+            </div>
           </div>
         </header>
 
