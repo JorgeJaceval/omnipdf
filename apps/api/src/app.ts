@@ -23,7 +23,59 @@ export interface AppOptions {
   dataDir?: string;
   staticDir?: string;
   rateLimitMax?: number;
+  publicShareRateLimitMax?: number;
+  allowedOrigins?: string[];
   ocrRecognizer?: OcrRecognizer;
+}
+
+const DEFAULT_ALLOWED_ORIGINS = [
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:4000',
+  'http://127.0.0.1:4000',
+];
+
+function resolveAllowedOrigins(explicit?: string[]): Set<string> {
+  if (explicit && explicit.length > 0) {
+    return new Set(explicit.map((origin) => origin.trim()).filter(Boolean));
+  }
+  const envOrigins = process.env.OMNIPDF_ALLOWED_ORIGINS;
+  if (envOrigins && envOrigins.trim().length > 0) {
+    return new Set(
+      envOrigins
+        .split(',')
+        .map((origin) => origin.trim())
+        .filter(Boolean),
+    );
+  }
+  return new Set(DEFAULT_ALLOWED_ORIGINS);
+}
+
+function isOriginAllowed(
+  originHeader: string | undefined,
+  hostHeader: string | undefined,
+  allowlist: Set<string>,
+): boolean {
+  if (!originHeader) {
+    return false;
+  }
+  if (allowlist.has(originHeader)) {
+    return true;
+  }
+  if (hostHeader) {
+    try {
+      const parsed = new URL(originHeader);
+      if (
+        parsed.host === hostHeader &&
+        (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+      ) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 function resolveDataDir(explicitDataDir?: string): string {
@@ -61,17 +113,46 @@ export function createApp(options: AppOptions = {}): Express {
   app.locals.closeDb = () => dbHandle.close();
   app.locals.dataDir = dataDir;
 
+  const allowedOrigins = resolveAllowedOrigins(options.allowedOrigins);
+
   app.use(
     helmet({
-      contentSecurityPolicy: false,
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'"],
+          styleSrc: ["'self'", "'unsafe-inline'"],
+          imgSrc: ["'self'", 'data:', 'blob:'],
+          connectSrc: ["'self'", 'blob:', 'data:'],
+          workerSrc: ["'self'", 'blob:'],
+          fontSrc: ["'self'", 'data:'],
+          objectSrc: ["'none'"],
+          baseUri: ["'self'"],
+          frameAncestors: ["'none'"],
+          upgradeInsecureRequests: null,
+        },
+      },
+      frameguard: { action: 'deny' },
       crossOriginResourcePolicy: { policy: 'same-origin' },
     }),
   );
-  app.use(cors());
-  app.use(express.json({ limit: '5mb' }));
+  app.use(
+    cors((req, callback) => {
+      const originHeader = req.headers.origin;
+      const hostHeader = req.headers.host;
+      if (isOriginAllowed(originHeader, hostHeader, allowedOrigins)) {
+        callback(null, { origin: true, credentials: true });
+        return;
+      }
+      callback(null, { origin: false });
+    }),
+  );
+  app.use(express.json({ limit: '2mb' }));
 
   const isTestEnv = process.env.NODE_ENV === 'test' || Boolean(process.env.VITEST);
   const rateLimitMax = options.rateLimitMax ?? (isTestEnv ? 10000 : 200);
+  const publicShareRateLimitMax = options.publicShareRateLimitMax ?? (isTestEnv ? 5000 : 30);
+
   app.use(
     '/api',
     rateLimit({
@@ -80,6 +161,17 @@ export function createApp(options: AppOptions = {}): Express {
       standardHeaders: 'draft-7',
       legacyHeaders: false,
       message: { error: 'Too many requests, please try again later.' },
+    }),
+  );
+
+  app.use(
+    '/api/public/shares',
+    rateLimit({
+      windowMs: 60 * 1000,
+      limit: publicShareRateLimitMax,
+      standardHeaders: 'draft-7',
+      legacyHeaders: false,
+      message: { error: 'Too many public share requests, please try again later.' },
     }),
   );
 

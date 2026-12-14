@@ -197,7 +197,8 @@ function stripControlCharacters(input: string): string {
 }
 
 export function sanitizeFilename(raw: string, fallback = 'document.pdf'): string {
-  const withoutControls = stripControlCharacters(raw);
+  const normalized = raw.normalize('NFC').replace(/[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, '');
+  const withoutControls = stripControlCharacters(normalized);
   const base = path.basename(withoutControls.replace(/\\/g, '/'));
   const cleaned = base
     .replace(/["'\\/:;*?<>|]/g, '')
@@ -220,8 +221,20 @@ export function sanitizeContentDispositionFilename(raw: string): string {
   return `${withExt.slice(0, 176)}.pdf`;
 }
 
+function encodeRfc5987ValueChars(value: string): string {
+  return encodeURIComponent(value).replace(
+    /['()*!]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+}
+
 export function buildContentDisposition(filename: string, asDownload: boolean): string {
   const safe = sanitizeContentDispositionFilename(filename);
   const disposition = asDownload ? 'attachment' : 'inline';
-  return `${disposition}; filename="${safe}"`;
+  const hasNonAscii = /[^\x20-\x7E]/.test(safe);
+  if (!hasNonAscii) {
+    return `${disposition}; filename="${safe}"`;
+  }
+  const asciiFallback = safe.replace(/[^\x20-\x7E]/g, '_');
+  return `${disposition}; filename="${asciiFallback}"; filename*=UTF-8''${encodeRfc5987ValueChars(safe)}`;
 }

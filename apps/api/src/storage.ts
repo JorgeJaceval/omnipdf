@@ -32,7 +32,7 @@ export function createBlobStorage(dataDir: string): BlobStorage {
       path.isAbsolute(relative) ||
       !candidate.startsWith(normalizedPrefix)
     ) {
-      throw badRequest('Blob path escapes storage directory');
+      throw badRequest('Invalid blob reference');
     }
 
     return candidate;

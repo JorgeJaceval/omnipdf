@@ -28,7 +28,7 @@ import {
   WatermarkSchema,
 } from '@omnipdf/shared';
 import { upsertDocumentFts, withTransaction } from '../db.js';
-import { asyncHandler, badRequest, parseSchema, toBadRequest } from '../errors.js';
+import { ApiError, asyncHandler, badRequest, parseSchema, toBadRequest } from '../errors.js';
 import { sanitizeFilename } from '../mappers.js';
 import {
   commitDocumentMutation,
@@ -59,7 +59,7 @@ export function createWorkbenchRouter(ctx: AppContext): Router {
   const router = Router();
   const uploadImages = multer({
     storage: multer.memoryStorage(),
-    limits: { fileSize: MAX_PDF_BYTES, files: 100 },
+    limits: { fileSize: 10 * 1024 * 1024, files: 20 },
   });
 
   // Page Studio: reorder / rotate / duplicate / delete pages
@@ -161,11 +161,16 @@ export function createWorkbenchRouter(ctx: AppContext): Router {
   // Convert uploaded PNG/JPEG images to a new PDF document
   router.post(
     '/workbench/images-to-pdf',
-    uploadImages.array('files', 100),
+    uploadImages.array('files', 20),
     asyncHandler(async (req, res) => {
       const files = Array.isArray(req.files) ? req.files : [];
       if (files.length === 0) {
         throw badRequest('At least one PNG or JPEG image is required in multipart field "files"');
+      }
+
+      const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+      if (totalBytes > MAX_PDF_BYTES) {
+        throw new ApiError(413, 'Total uploaded images size exceeds maximum allowed limit');
       }
 
       const imageInputs: ImageToPdfInput[] = files.map((file) => ({

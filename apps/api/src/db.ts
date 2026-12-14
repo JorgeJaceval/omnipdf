@@ -161,9 +161,17 @@ export function initDatabase(dataDir: string): DatabaseHandle {
     }
     closed = true;
     try {
-      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+      db.exec('PRAGMA busy_timeout = 10000;');
     } catch {
-      // Ignore checkpoint errors during shutdown.
+      // Ignore busy_timeout update errors during shutdown.
+    }
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+        break;
+      } catch {
+        // Retry transient WAL checkpoint locks on Windows before closing.
+      }
     }
     db.close();
   }
