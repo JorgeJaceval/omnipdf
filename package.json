@@ -1,6 +1,6 @@
 {
   "name": "omnipdf",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "description": "OmniPDF — All-in-one open-source PDF library, comfortable reader, bidirectional notes, page studio & PDF workbench",
   "license": "MIT",

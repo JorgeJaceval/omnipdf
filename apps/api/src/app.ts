@@ -39,7 +39,7 @@ function resolveAllowedOrigins(explicit?: string[]): Set<string> {
   if (explicit && explicit.length > 0) {
     return new Set(explicit.map((origin) => origin.trim()).filter(Boolean));
   }
-  const envOrigins = process.env.OMNIPDF_ALLOWED_ORIGINS;
+  const envOrigins = process.env.OMNIPDF_ALLOWED_ORIGINS ?? process.env.OMNIPDF_CORS_ORIGIN;
   if (envOrigins && envOrigins.trim().length > 0) {
     return new Set(
       envOrigins

@@ -1,15 +1,21 @@
 # Política de Seguridad — OmniPDF
 
-## Modelo de amenazas cubierto
+## Modelo de despliegue y amenazas cubierto
 
-OmniPDF procesa archivos PDF binarios no confiables y contenido Markdown generado por usuarios. Sus defensas clave incluyen:
+OmniPDF está diseñado como una **plataforma local / autoalojada de un único inquilino (single-tenant)** orientada a ejecutarse en `127.0.0.1` o detrás de un perímetro privado controlado. La aplicación no incluye autenticación multiusuario integrada; si decides exponerla fuera de `localhost`, debes proteger el acceso mediante un _reverse proxy_ con autenticación, túnel privado o VPN (y configurar `OMNIPDF_ALLOWED_ORIGINS`).
 
-1. **Validación estricta de binarios PDF:** verificación de cabecera `%PDF-`, límite configurable de tamaño (`OMNIPDF_MAX_UPLOAD_MB`), límite de páginas y captura de PDFs corruptos, truncados o políglotas.
-2. **Almacenamiento confinado por hash (content-addressed):** los archivos se guardan como `blobs/<sha256>.pdf` sin usar jamás el nombre original del archivo en rutas del sistema de archivos, eliminando _path traversal_ y colisiones.
-3. **Consultas parametrizadas + sanitización FTS5:** todas las consultas SQL usan _prepared statements_ en `node:sqlite`, y las consultas FTS5 escapan operadores peligrosos.
-4. **Prevención de XSS:** los visores de notas Markdown y anotaciones no inyectan HTML sin sanitizar ni URLs `javascript:`; Express aplica cabeceras seguras vía `helmet`.
-5. **Control de enlaces compartidos:** tokens criptográficos (`crypto.randomBytes(24)`), expiración verificada y revocación inmediata.
-6. **Pruebas adversarias continuas:** `npm run test:adversarial` se ejecuta en cada PR y en la auditoría programada de GitHub Actions.
+Sus defensas de seguridad integradas incluyen:
+
+1. **Validación estricta de binarios PDF e imágenes:** verificación de cabecera `%PDF-` en el byte 0 y marcador `%%EOF`, rechazo de archivos políglotas/corruptos/truncados, límites de páginas (`MAX_PAGES_LIMIT = 5000`) y tamaño (`50 MB` por PDF; hasta `20` imágenes de `10 MB` con tope global de `50 MB` en `images-to-pdf`).
+2. **Almacenamiento confinado por hash (content-addressed):** los binarios se almacenan únicamente como `blobs/<sha256>.pdf` con verificación de ruta resuelta y _reference counting_ en borrados; el nombre original nunca forma rutas en disco, eliminando _path traversal_.
+3. **Consultas parametrizadas + sanitización FTS5:** todas las consultas en `node:sqlite` usan _prepared statements_, y las búsquedas FTS5 pasan por `sanitizeFtsQuery()` evitando operadores o inyección de sintaxis.
+4. **Endurecimiento HTTP y prevención de XSS:**
+   - Content Security Policy (CSP) estricto (`default-src 'self'`, `script-src 'self'`, `object-src 'none'`, `frame-ancestors 'none'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, ocultación de `X-Powered-By` y lista blanca CORS explícita.
+   - El frontend (`@omnipdf/web`) no utiliza `dangerouslySetInnerHTML`; `SafeMarkdown` valida enlaces externos exclusivamente a `http:` / `https:`.
+   - `Content-Disposition` sanitiza secuencias de control/CRLF e incluye soporte `filename*` RFC 5987 para nombres Unicode.
+5. **Control y limitación de enlaces compartidos:** tokens criptográficos (`crypto.randomBytes(24)`), expiración verificada (`410 Gone`), revocación inmediata, banderas de descarga/anotación y _rate-limit_ dedicado para `/api/public/shares/*`.
+6. **Nota sobre redacción:** la herramienta `redact` aplica un rectángulo opaco visual sobre el PDF (útil para presentación visual), pero no purga criptográficamente objetos de texto previos del _content stream_.
+7. **Pruebas adversarias continuas:** `npm run test:adversarial` se ejecuta en cada PR y de forma semanal programada en GitHub Actions.
 
 ## Reporte de vulnerabilidades
 

@@ -1,5 +1,5 @@
 export const OMNIPDF_APP_NAME = 'OmniPDF';
-export const OMNIPDF_VERSION = '0.1.0';
+export const OMNIPDF_VERSION = '1.0.0';
 
 export const MAX_PDF_BYTES = 50 * 1024 * 1024;
 export const MAX_PAGES_LIMIT = 5000;

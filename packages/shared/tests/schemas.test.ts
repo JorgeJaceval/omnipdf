@@ -50,7 +50,7 @@ const NOW = '2026-12-13T19:30:00.000Z';
 describe('@omnipdf/shared constants and Zod schemas', () => {
   it('exports expected domain constants', () => {
     expect(OMNIPDF_APP_NAME).toBe('OmniPDF');
-    expect(OMNIPDF_VERSION).toBe('0.1.0');
+    expect(OMNIPDF_VERSION).toBe('1.0.0');
     expect(MAX_PDF_BYTES).toBe(50 * 1024 * 1024);
     expect(MAX_PAGES_LIMIT).toBe(5000);
     expect(READER_THEMES).toEqual(['light', 'sepia', 'dark', 'inverted']);
