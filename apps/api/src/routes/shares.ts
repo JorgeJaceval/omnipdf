@@ -1,9 +1,13 @@
-import { randomBytes, randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import { CreateShareLinkSchema, type ShareLink } from '@omnipdf/shared';
-import { asyncHandler, badRequest, forbidden, gone, notFound, parseSchema } from '../errors.js';
+import { asyncHandler, forbidden, gone, notFound, parseSchema } from '../errors.js';
 import { buildContentDisposition, mapAnnotation, mapShareLink, type DbRow } from '../mappers.js';
-import { readDocumentBytes, requireDocumentById, type AppContext } from '../services/documents.js';
+import {
+  createShareLinkRecord,
+  readDocumentBytes,
+  requireDocumentById,
+  type AppContext,
+} from '../services/documents.js';
 import { getParam, isDownloadFlag } from './helpers.js';
 
 function resolveActiveShareByToken(ctx: AppContext, token: string): ShareLink {
@@ -47,38 +51,15 @@ export function createSharesRouter(ctx: AppContext): Router {
     '/documents/:id/shares',
     asyncHandler((req, res) => {
       const id = getParam(req, 'id');
-      requireDocumentById(ctx.db, id);
       const input = parseSchema(CreateShareLinkSchema, req.body ?? {});
-
-      if (input.expiresAt !== undefined && Number.isNaN(Date.parse(input.expiresAt))) {
-        throw badRequest('Invalid expiresAt timestamp');
-      }
-
-      const shareId = randomUUID();
-      const token = randomBytes(24).toString('base64url');
-      const now = new Date().toISOString();
-
-      ctx.db
-        .prepare(
-          `
-          INSERT INTO share_links (
-            id, document_id, token, title, expires_at, revoked_at, allow_annotations, allow_download, created_at
-          ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?)
-        `,
-        )
-        .run(
-          shareId,
-          id,
-          token,
-          input.title ?? null,
-          input.expiresAt ?? null,
-          input.allowAnnotations ? 1 : 0,
-          input.allowDownload ? 1 : 0,
-          now,
-        );
-
-      const row = ctx.db.prepare('SELECT * FROM share_links WHERE id = ?').get(shareId) as DbRow;
-      res.status(201).json({ share: mapShareLink(row) });
+      const share = createShareLinkRecord(ctx.db, {
+        documentId: id,
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
+        allowAnnotations: input.allowAnnotations,
+        allowDownload: input.allowDownload,
+      });
+      res.status(201).json({ share });
     }),
   );
 

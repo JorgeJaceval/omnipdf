@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
+import type { PointerEvent as ReactPointerEvent, TouchEvent as ReactTouchEvent } from 'react';
 import type {
   Annotation,
   AnnotationPoint,
@@ -9,7 +9,7 @@ import type {
   ReaderTheme,
 } from '@omnipdf/shared';
 import { ANNOTATION_COLORS } from '@omnipdf/shared';
-import { loadPdfDocument, renderPdfPageToCanvas } from '../lib/pdf';
+import { getPdfPageBaseWidth, loadPdfDocument, renderPdfPageToCanvas } from '../lib/pdf';
 import type { PdfDocumentProxy } from '../lib/pdf';
 import { getReaderThemePresentation } from '../lib/format';
 
@@ -26,6 +26,9 @@ export interface PdfCanvasViewerProps {
   annotationText?: string;
   readOnly?: boolean;
   compact?: boolean;
+  fitWidth?: boolean;
+  onSwipePrev?: () => void;
+  onSwipeNext?: () => void;
   onCreateAnnotation?: (input: CreateAnnotationInput) => void | Promise<void>;
   onPdfPageCount?: (numPages: number) => void;
 }
@@ -47,20 +50,51 @@ export function PdfCanvasViewer({
   annotationText = '',
   readOnly = false,
   compact = false,
+  fitWidth = false,
+  onSwipePrev,
+  onSwipeNext,
   onCreateAnnotation,
   onPdfPageCount,
 }: PdfCanvasViewerProps) {
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const [pdfDoc, setPdfDoc] = useState<PdfDocumentProxy | null>(null);
   const [loading, setLoading] = useState(false);
   const [renderError, setRenderError] = useState<string | null>(null);
   const [canvasRendered, setCanvasRendered] = useState(false);
+  const [stageWidth, setStageWidth] = useState(0);
+  const [pageBaseWidth, setPageBaseWidth] = useState(0);
 
   // Interactive drawing state
   const [dragStart, setDragStart] = useState<AnnotationPoint | null>(null);
   const [draftRect, setDraftRect] = useState<AnnotationRect | null>(null);
   const [draftPoints, setDraftPoints] = useState<AnnotationPoint[]>([]);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) {
+      return;
+    }
+
+    const updateWidth = () => {
+      if (el.clientWidth > 0) {
+        setStageWidth(el.clientWidth);
+      }
+    };
+    updateWidth();
+
+    if (typeof ResizeObserver === 'undefined') {
+      return;
+    }
+
+    const observer = new ResizeObserver(() => {
+      updateWidth();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -100,12 +134,45 @@ export function PdfCanvasViewer({
   }, [fileUrl, onPdfPageCount]);
 
   useEffect(() => {
+    if (!pdfDoc) {
+      setPageBaseWidth(0);
+      return;
+    }
+    let cancelled = false;
+    getPdfPageBaseWidth(pdfDoc, pageNumber)
+      .then((width) => {
+        if (!cancelled) {
+          setPageBaseWidth(width);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPageBaseWidth(0);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfDoc, pageNumber]);
+
+  const effectiveScale =
+    fitWidth && stageWidth > 0 && pageBaseWidth > 0
+      ? Math.max(
+          0.25,
+          Math.min(
+            5,
+            (Math.max(220, stageWidth - (stageWidth < 640 ? 18 : 36)) / pageBaseWidth) * zoom,
+          ),
+        )
+      : zoom;
+
+  useEffect(() => {
     if (!pdfDoc || !canvasRef.current) {
       return;
     }
     let cancelled = false;
 
-    renderPdfPageToCanvas(pdfDoc, pageNumber, canvasRef.current, zoom)
+    renderPdfPageToCanvas(pdfDoc, pageNumber, canvasRef.current, effectiveScale)
       .then((result) => {
         if (!cancelled) {
           setCanvasRendered(result.rendered);
@@ -120,7 +187,7 @@ export function PdfCanvasViewer({
     return () => {
       cancelled = true;
     };
-  }, [pdfDoc, pageNumber, zoom]);
+  }, [pdfDoc, pageNumber, effectiveScale]);
 
   const presentation = getReaderThemePresentation(theme, protectImages);
   const pageAnnotations = annotations.filter((ann) => ann.pageNumber === pageNumber);
@@ -231,14 +298,50 @@ export function PdfCanvasViewer({
 
   const isInteractive = !readOnly && activeTool !== 'select';
 
+  const handleTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
+    if (isInteractive || e.touches.length !== 1) {
+      touchStartRef.current = null;
+      return;
+    }
+    const touch = e.touches[0];
+    if (touch) {
+      touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+    }
+  };
+
+  const handleTouchEnd = (e: ReactTouchEvent<HTMLDivElement>) => {
+    if (isInteractive || !touchStartRef.current) {
+      return;
+    }
+    const touch = e.changedTouches[0];
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!touch) {
+      return;
+    }
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (Math.abs(dx) >= 60 && Math.abs(dy) <= 45) {
+      if (dx < 0) {
+        onSwipeNext?.();
+      } else {
+        onSwipePrev?.();
+      }
+    }
+  };
+
   return (
     <div
+      ref={stageRef}
       data-testid="reader-canvas-stage"
       data-theme={theme}
       data-protect-images={String(protectImages)}
-      className={`relative flex flex-col items-center justify-start overflow-auto rounded-xl border border-slate-800 p-4 transition-colors ${
-        compact ? 'min-h-[420px]' : 'min-h-[560px]'
-      } ${presentation.stageClass}`}
+      data-fit-width={String(fitWidth)}
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+      className={`relative flex flex-col items-center justify-start overflow-x-auto overflow-y-auto rounded-xl border border-slate-800 p-2 transition-colors sm:p-4 ${
+        compact ? 'min-h-[360px]' : 'min-h-[460px] sm:min-h-[560px]'
+      } ${isInteractive ? 'touch-none' : 'touch-pan-y'} ${presentation.stageClass}`}
     >
       {protectImages && (theme === 'dark' || theme === 'inverted') && (
         <div className="mb-2 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300">
@@ -251,13 +354,16 @@ export function PdfCanvasViewer({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        className={`relative inline-block rounded-md shadow-2xl ring-1 select-none ${presentation.surfaceClass} ${
+        className={`relative inline-block max-w-full rounded-md shadow-2xl ring-1 select-none ${presentation.surfaceClass} ${
           isInteractive ? 'cursor-crosshair' : 'cursor-default'
-        }`}
-        style={{
-          minWidth: compact ? 320 : 480,
-          minHeight: compact ? 400 : 620,
-        }}
+        } ${!canvasRendered ? 'w-full max-w-[460px]' : ''}`}
+        style={
+          !canvasRendered
+            ? {
+                minHeight: compact ? 320 : 420,
+              }
+            : undefined
+        }
       >
         <div
           data-testid="reader-canvas-filter-layer"

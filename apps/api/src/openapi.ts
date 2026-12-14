@@ -19,6 +19,7 @@ export function buildOpenApiSpec(): Record<string, unknown> {
       { name: 'Shares' },
       { name: 'PageStudio' },
       { name: 'Workbench' },
+      { name: 'ChatGPT' },
     ],
     paths: {
       '/api/health': {
@@ -437,6 +438,39 @@ export function buildOpenApiSpec(): Record<string, unknown> {
           responses: { '200': { description: 'OCR result and updated document' } },
         },
       },
+      '/api/chatgpt/status': {
+        get: {
+          tags: ['ChatGPT'],
+          summary: 'Inspect ChatGPT Custom GPT Action and MCP integration configuration',
+          responses: { '200': { description: 'Integration URLs and auth status' } },
+        },
+      },
+      '/api/chatgpt/privacy': {
+        get: {
+          tags: ['ChatGPT'],
+          summary: 'Concise privacy policy HTML page for ChatGPT Custom GPT Actions',
+          responses: { '200': { description: 'Privacy policy HTML' } },
+        },
+      },
+      '/api/chatgpt/openapi.json': {
+        get: {
+          tags: ['ChatGPT'],
+          summary: 'Dedicated OpenAPI 3.1 schema tailored for ChatGPT Custom GPT Actions',
+          responses: { '200': { description: 'ChatGPT Actions OpenAPI 3.1 JSON' } },
+        },
+      },
+      '/api/chatgpt/upload': {
+        post: {
+          tags: ['ChatGPT'],
+          summary:
+            'Upload PDF from ChatGPT file references (openaiFileIdRefs), remote HTTPS URL, base64, or Markdown/text',
+          responses: {
+            '201': { description: 'PDF stored, indexed in FTS5, and reader URLs returned' },
+            '400': { description: 'Invalid payload or remote PDF validation failure' },
+            '401': { description: 'Unauthorized when OMNIPDF_CHATGPT_TOKEN is configured' },
+          },
+        },
+      },
     },
     components: {
       schemas: {
@@ -603,6 +637,221 @@ export function buildOpenApiSpec(): Record<string, unknown> {
             rank: { type: 'number' },
             pageCount: { type: 'integer' },
             updatedAt: { type: 'string', format: 'date-time' },
+          },
+        },
+      },
+    },
+  };
+}
+
+export function buildChatGptOpenApiSpec(
+  serverOrigin: string,
+  options: { requireAuth?: boolean } = {},
+): Record<string, unknown> {
+  const securitySchemes = options.requireAuth
+    ? {
+        bearerAuth: {
+          type: 'http',
+          scheme: 'bearer',
+          description: 'Bearer token matching OMNIPDF_CHATGPT_TOKEN',
+        },
+      }
+    : undefined;
+
+  return {
+    openapi: '3.1.0',
+    info: {
+      title: `${OMNIPDF_APP_NAME} ChatGPT Reader Connector`,
+      version: OMNIPDF_VERSION,
+      description:
+        'Allows ChatGPT to upload PDFs (from attached/generated chat files via openaiFileIdRefs, public HTTPS URLs, or Markdown/text converted to mobile-friendly PDFs) into OmniPDF for comfortable smartphone reading.',
+    },
+    servers: [{ url: serverOrigin }],
+    ...(options.requireAuth ? { security: [{ bearerAuth: [] }] } : {}),
+    paths: {
+      '/api/chatgpt/upload': {
+        post: {
+          operationId: 'uploadPdfToOmniPdf',
+          summary: 'Upload or create a PDF in OmniPDF for mobile reading',
+          description:
+            'Sends a PDF to the user OmniPDF library. Use openaiFileIdRefs when the user attached a PDF or you generated a PDF file in the chat; use pdfUrl for a public HTTPS PDF URL; or use markdown when saving an article, summary, guide, or report directly as a mobile-friendly PDF. Always reply to the user with the returned readerUrl and mobileReaderUrl links.',
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  $ref: '#/components/schemas/ChatGptUploadRequest',
+                },
+              },
+            },
+          },
+          responses: {
+            '201': {
+              description: 'PDF saved in OmniPDF and ready for comfortable mobile reading',
+              content: {
+                'application/json': {
+                  schema: {
+                    $ref: '#/components/schemas/ChatGptUploadResponse',
+                  },
+                },
+              },
+            },
+            '400': {
+              description: 'Invalid request or PDF validation failure',
+            },
+          },
+        },
+      },
+      '/api/documents': {
+        get: {
+          operationId: 'listOmniPdfDocuments',
+          summary: 'List PDFs saved in OmniPDF',
+          'x-openai-isConsequential': false,
+          parameters: [
+            { name: 'workspaceId', in: 'query', schema: { type: 'string' } },
+            { name: 'q', in: 'query', schema: { type: 'string' } },
+          ],
+          responses: {
+            '200': { description: 'List of saved PDF documents' },
+          },
+        },
+      },
+      '/api/search': {
+        get: {
+          operationId: 'searchOmniPdfDocuments',
+          summary: 'Full-text search inside PDFs stored in OmniPDF',
+          'x-openai-isConsequential': false,
+          parameters: [
+            { name: 'q', in: 'query', required: true, schema: { type: 'string' } },
+            { name: 'workspaceId', in: 'query', schema: { type: 'string' } },
+          ],
+          responses: {
+            '200': { description: 'Matching PDF documents and highlighted snippets' },
+          },
+        },
+      },
+      '/api/documents/{id}/text': {
+        get: {
+          operationId: 'getOmniPdfDocumentText',
+          summary: 'Extract full text of a stored PDF by document ID',
+          'x-openai-isConsequential': false,
+          parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: {
+            '200': { description: 'Extracted per-page and full document text' },
+          },
+        },
+      },
+      '/api/workspaces': {
+        get: {
+          operationId: 'listOmniPdfWorkspaces',
+          summary: 'List workspaces in OmniPDF',
+          'x-openai-isConsequential': false,
+          responses: {
+            '200': { description: 'Available workspaces' },
+          },
+        },
+      },
+    },
+    components: {
+      ...(securitySchemes ? { securitySchemes } : {}),
+      schemas: {
+        OpenAiFileRef: {
+          type: 'object',
+          required: ['download_link'],
+          properties: {
+            name: { type: 'string', description: 'Original PDF filename' },
+            id: { type: 'string', description: 'OpenAI file identifier' },
+            mime_type: { type: 'string', description: 'MIME type (e.g. application/pdf)' },
+            download_link: {
+              type: 'string',
+              format: 'uri',
+              description: 'Temporary HTTPS download URL injected by ChatGPT',
+            },
+          },
+        },
+        ChatGptUploadRequest: {
+          type: 'object',
+          properties: {
+            openaiFileIdRefs: {
+              type: 'array',
+              description:
+                'PDF files uploaded by the user or generated by ChatGPT to send to OmniPDF.',
+              items: { $ref: '#/components/schemas/OpenAiFileRef' },
+            },
+            pdfUrl: {
+              type: 'string',
+              format: 'uri',
+              description: 'Public HTTPS URL pointing directly to a PDF file.',
+            },
+            pdfBase64: {
+              type: 'string',
+              description: 'Optional Base64-encoded PDF binary when not using file refs or URLs.',
+            },
+            markdown: {
+              type: 'string',
+              description:
+                'Markdown or text content to convert into a mobile-friendly readable PDF inside OmniPDF.',
+            },
+            title: {
+              type: 'string',
+              description: 'Document title shown in OmniPDF.',
+            },
+            filename: {
+              type: 'string',
+              description: 'Optional target filename (e.g. resumen.pdf).',
+            },
+            workspaceName: {
+              type: 'string',
+              description: 'Optional workspace name (auto-created if it does not exist).',
+            },
+            collectionName: {
+              type: 'string',
+              description: 'Optional folder/collection name (auto-created if it does not exist).',
+            },
+            tagNames: {
+              type: 'array',
+              items: { type: 'string' },
+              description: 'Optional tags such as ["ChatGPT", "Lectura"].',
+            },
+            mobileOptimized: {
+              type: 'boolean',
+              description:
+                'When generating a PDF from markdown, optimize page size and typography for smartphone reading (default true).',
+            },
+            createShareLink: {
+              type: 'boolean',
+              description: 'Optionally create a read-only public share link too.',
+            },
+          },
+        },
+        ChatGptUploadResponse: {
+          type: 'object',
+          required: ['document', 'readerUrl', 'mobileReaderUrl'],
+          properties: {
+            document: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                title: { type: 'string' },
+                pageCount: { type: 'integer' },
+                sizeBytes: { type: 'integer' },
+              },
+            },
+            readerUrl: {
+              type: 'string',
+              format: 'uri',
+              description: 'Direct link that opens the PDF in the OmniPDF reader.',
+            },
+            mobileReaderUrl: {
+              type: 'string',
+              format: 'uri',
+              description: 'Direct link that opens the PDF in mobile reflow reading mode.',
+            },
+            shareUrl: {
+              type: 'string',
+              format: 'uri',
+              description: 'Optional public share link if createShareLink=true.',
+            },
           },
         },
       },

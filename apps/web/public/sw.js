@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'omnipdf-shell-v1';
+const SHELL_CACHE = 'omnipdf-shell-v2';
 const PRECACHE_URLS = [
   '/',
   '/manifest.webmanifest',
@@ -34,7 +34,11 @@ self.addEventListener('fetch', (event) => {
   }
 
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
+  if (
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/mcp')
+  ) {
     return;
   }
 

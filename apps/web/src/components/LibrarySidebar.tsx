@@ -3,6 +3,7 @@ import type { ChangeEvent, DragEvent, FormEvent } from 'react';
 import {
   Archive,
   BookOpen,
+  Bot,
   FileText,
   Folder,
   FolderPlus,
@@ -52,6 +53,9 @@ export interface LibrarySidebarProps {
   onToggleDocArchive: (doc: Document) => Promise<void>;
   onDeleteDocument: (doc: Document) => Promise<void>;
   onQuickImagesToPdf: () => void;
+  mobileOpen?: boolean;
+  onCloseMobile?: () => void;
+  onOpenChatGpt?: () => void;
 }
 
 export function LibrarySidebar({
@@ -87,6 +91,9 @@ export function LibrarySidebar({
   onToggleDocArchive,
   onDeleteDocument,
   onQuickImagesToPdf,
+  mobileOpen = false,
+  onCloseMobile,
+  onOpenChatGpt,
 }: LibrarySidebarProps) {
   const [showNewWorkspace, setShowNewWorkspace] = useState(false);
   const [newWorkspaceName, setNewWorkspaceName] = useState('');
@@ -157,7 +164,12 @@ export function LibrarySidebar({
   };
 
   return (
-    <aside className="flex w-full shrink-0 flex-col border-b border-slate-800 bg-slate-900/95 lg:w-80 lg:border-r lg:border-b-0">
+    <aside
+      data-testid="library-sidebar"
+      className={`${
+        mobileOpen ? 'fixed inset-y-0 left-0 z-40 flex w-[86vw] max-w-xs shadow-2xl' : 'hidden'
+      } shrink-0 flex-col border-r border-slate-800 bg-slate-900/95 lg:static lg:z-auto lg:flex lg:w-80 lg:shadow-none`}
+    >
       {/* Brand header */}
       <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3.5">
         <div className="flex items-center gap-2.5">
@@ -169,16 +181,44 @@ export function LibrarySidebar({
             <p className="text-[11px] text-slate-400">v{OMNIPDF_VERSION} · Biblioteca PDF</p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onQuickImagesToPdf}
-          title="Convertir imágenes PNG/JPG en PDF"
-          className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-xs font-medium text-slate-200 transition hover:border-indigo-500/60 hover:bg-slate-700"
-        >
-          <ImagePlus className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
-          <span>Img → PDF</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onQuickImagesToPdf}
+            title="Convertir imágenes PNG/JPG en PDF"
+            className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2 py-1.5 text-xs font-medium text-slate-200 transition hover:border-indigo-500/60 hover:bg-slate-700"
+          >
+            <ImagePlus className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
+            <span>Img → PDF</span>
+          </button>
+          {onCloseMobile && (
+            <button
+              type="button"
+              aria-label="Cerrar biblioteca"
+              onClick={onCloseMobile}
+              className="rounded-lg border border-slate-700 bg-slate-800 p-1.5 text-slate-300 hover:bg-slate-700 hover:text-white lg:hidden"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
+        </div>
       </div>
+
+      {onOpenChatGpt && (
+        <div className="border-b border-slate-800/80 px-3.5 py-2 lg:hidden">
+          <button
+            type="button"
+            onClick={() => {
+              onCloseMobile?.();
+              onOpenChatGpt();
+            }}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25"
+          >
+            <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Conectar ChatGPT</span>
+          </button>
+        </div>
+      )}
 
       <div className="flex-1 space-y-4 overflow-y-auto p-3.5">
         {/* Workspace Selector */}
