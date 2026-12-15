@@ -55,6 +55,28 @@ function resolveAllowedOrigins(explicit?: string[]): Set<string> {
   return new Set(DEFAULT_ALLOWED_ORIGINS);
 }
 
+export function normalizeClientIp(rawIp: string | undefined): string {
+  const trimmed = rawIp?.trim() ?? '';
+  if (trimmed.length === 0) {
+    return 'unknown';
+  }
+  const bracketedIpv6WithPort = /^\[([^\]]+)\]:\d+$/.exec(trimmed);
+  if (bracketedIpv6WithPort && bracketedIpv6WithPort[1]) {
+    return bracketedIpv6WithPort[1];
+  }
+  const ipv4WithPort = /^(\d{1,3}(?:\.\d{1,3}){3}):\d+$/.exec(trimmed);
+  if (ipv4WithPort && ipv4WithPort[1]) {
+    return ipv4WithPort[1];
+  }
+  return trimmed;
+}
+
+function isMcpOrWellKnownPath(pathname: string): boolean {
+  return (
+    pathname === '/mcp' || pathname.startsWith('/mcp/') || pathname.startsWith('/.well-known/')
+  );
+}
+
 function isOriginAllowed(
   originHeader: string | undefined,
   hostHeader: string | undefined,
@@ -147,8 +169,33 @@ export function createApp(options: AppOptions = {}): Express {
       crossOriginResourcePolicy: { policy: 'same-origin' },
     }),
   );
+  app.use((req, res, next) => {
+    if (isMcpOrWellKnownPath(req.path)) {
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    }
+    next();
+  });
+
   app.use(
     cors((req, callback) => {
+      if (isMcpOrWellKnownPath(req.path)) {
+        callback(null, {
+          origin: '*',
+          credentials: false,
+          methods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+          allowedHeaders: [
+            'Content-Type',
+            'Authorization',
+            'X-API-Key',
+            'Accept',
+            'Mcp-Session-Id',
+            'MCP-Protocol-Version',
+          ],
+          exposedHeaders: ['Mcp-Session-Id', 'MCP-Protocol-Version'],
+        });
+        return;
+      }
+
       const originHeader = req.headers.origin;
       const hostHeader = req.headers.host;
       if (isOriginAllowed(originHeader, hostHeader, allowedOrigins)) {
@@ -177,6 +224,7 @@ export function createApp(options: AppOptions = {}): Express {
     rateLimit({
       windowMs: 60 * 1000,
       limit: rateLimitMax,
+      keyGenerator: (req) => normalizeClientIp(req.ip),
       standardHeaders: 'draft-7',
       legacyHeaders: false,
       message: { error: 'Too many requests, please try again later.' },
@@ -188,6 +236,7 @@ export function createApp(options: AppOptions = {}): Express {
     rateLimit({
       windowMs: 60 * 1000,
       limit: publicShareRateLimitMax,
+      keyGenerator: (req) => normalizeClientIp(req.ip),
       standardHeaders: 'draft-7',
       legacyHeaders: false,
       message: { error: 'Too many public share requests, please try again later.' },
@@ -231,12 +280,18 @@ export function createApp(options: AppOptions = {}): Express {
     rateLimit({
       windowMs: 60 * 1000,
       limit: rateLimitMax,
+      keyGenerator: (req) => normalizeClientIp(req.ip),
       standardHeaders: 'draft-7',
       legacyHeaders: false,
       message: { error: 'Too many MCP requests, please try again later.' },
     }),
   );
   app.use(createMcpRouter(ctx));
+
+  app.use('/.well-known', (_req, res) => {
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.status(404).json({ error: 'Not found' });
+  });
 
   if (options.staticDir && fs.existsSync(options.staticDir)) {
     const resolvedStatic = path.resolve(options.staticDir);
@@ -254,7 +309,7 @@ export function createApp(options: AppOptions = {}): Express {
       }),
     );
     app.get('*', (req, res, next) => {
-      if (req.path.startsWith('/api/') || req.path === '/mcp') {
+      if (isMcpOrWellKnownPath(req.path) || req.path.startsWith('/api/')) {
         next();
         return;
       }

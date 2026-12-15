@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { SQLInputValue } from 'node:sqlite';
 import { Router } from 'express';
 import { z } from 'zod';
@@ -31,6 +32,13 @@ const MCP_TOOLS = [
     name: 'create_pdf_from_markdown',
     description:
       'Converts Markdown or structured text from ChatGPT into a mobile-optimized PDF in OmniPDF and returns direct reading links for smartphone.',
+    annotations: {
+      title: 'Create Mobile PDF from Markdown',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: 'object',
       required: ['markdown'],
@@ -66,6 +74,13 @@ const MCP_TOOLS = [
     name: 'upload_pdf_from_url',
     description:
       'Downloads a PDF from a public HTTPS URL and saves it to the OmniPDF library for comfortable mobile reading.',
+    annotations: {
+      title: 'Import PDF from HTTPS URL',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
     inputSchema: {
       type: 'object',
       required: ['pdfUrl'],
@@ -82,6 +97,13 @@ const MCP_TOOLS = [
   {
     name: 'upload_pdf_base64',
     description: 'Uploads a Base64-encoded PDF file directly into OmniPDF.',
+    annotations: {
+      title: 'Upload Base64 PDF',
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: 'object',
       required: ['pdfBase64'],
@@ -98,6 +120,13 @@ const MCP_TOOLS = [
   {
     name: 'search',
     description: 'Full-text search across indexed PDFs in OmniPDF.',
+    annotations: {
+      title: 'Search OmniPDF Library',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: 'object',
       required: ['query'],
@@ -109,6 +138,13 @@ const MCP_TOOLS = [
   {
     name: 'fetch',
     description: 'Fetches metadata and full extracted text for an OmniPDF document by ID.',
+    annotations: {
+      title: 'Fetch OmniPDF Document Text',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: 'object',
       required: ['id'],
@@ -120,6 +156,13 @@ const MCP_TOOLS = [
   {
     name: 'list_documents',
     description: 'Lists documents saved in OmniPDF with reading progress and direct mobile URLs.',
+    annotations: {
+      title: 'List OmniPDF Documents',
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: 'object',
       properties: {
@@ -270,42 +313,31 @@ async function executeMcpTool(
   throw badRequest(`Unknown MCP tool: ${toolName}`);
 }
 
-export function createMcpRouter(ctx: AppContext): Router {
-  const router = Router();
+type McpRpcRequest = z.infer<typeof McpRpcRequestSchema>;
 
-  router.get('/mcp', (_req, res) => {
-    res.json({
-      name: OMNIPDF_APP_NAME,
-      version: OMNIPDF_VERSION,
-      transport: 'streamable-http',
-      protocol: 'mcp-jsonrpc-2.0',
-      tools: MCP_TOOLS.map((t) => t.name),
-    });
-  });
+interface RpcDispatchResult {
+  response?: Record<string, unknown>;
+  isInitialize?: boolean;
+  protocolVersion?: string;
+}
 
-  router.post('/mcp', requireChatGptAuth, async (req, res) => {
-    const parsed = McpRpcRequestSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({
-        jsonrpc: '2.0',
-        id: null,
-        error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request' },
-      });
-      return;
-    }
+async function handleRpcMessage(
+  ctx: AppContext,
+  rpc: McpRpcRequest,
+  origin: string,
+): Promise<RpcDispatchResult> {
+  const isNotification = rpc.method.startsWith('notifications/') || rpc.id === undefined;
+  if (isNotification) {
+    return {};
+  }
 
-    const rpc = parsed.data;
-    const isNotification = rpc.id === undefined;
-
-    if (rpc.method === 'notifications/initialized' || isNotification) {
-      res.status(202).end();
-      return;
-    }
-
-    if (rpc.method === 'initialize') {
-      const requestedVersion =
-        typeof rpc.params?.protocolVersion === 'string' ? rpc.params.protocolVersion : '2025-03-26';
-      res.json({
+  if (rpc.method === 'initialize') {
+    const requestedVersion =
+      typeof rpc.params?.protocolVersion === 'string' ? rpc.params.protocolVersion : '2025-03-26';
+    return {
+      isInitialize: true,
+      protocolVersion: requestedVersion,
+      response: {
         jsonrpc: '2.0',
         id: rpc.id,
         result: {
@@ -313,43 +345,51 @@ export function createMcpRouter(ctx: AppContext): Router {
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: OMNIPDF_APP_NAME, version: OMNIPDF_VERSION },
         },
-      });
-      return;
-    }
+      },
+    };
+  }
 
-    if (rpc.method === 'ping') {
-      res.json({ jsonrpc: '2.0', id: rpc.id, result: {} });
-      return;
-    }
+  if (rpc.method === 'ping') {
+    return { response: { jsonrpc: '2.0', id: rpc.id, result: {} } };
+  }
 
-    if (rpc.method === 'tools/list') {
-      res.json({
-        jsonrpc: '2.0',
-        id: rpc.id,
-        result: { tools: MCP_TOOLS },
-      });
-      return;
-    }
+  if (rpc.method === 'tools/list') {
+    return { response: { jsonrpc: '2.0', id: rpc.id, result: { tools: MCP_TOOLS } } };
+  }
 
-    if (rpc.method === 'tools/call') {
-      const toolName = typeof rpc.params?.name === 'string' ? rpc.params.name : '';
-      const toolArgs =
-        rpc.params?.arguments && typeof rpc.params.arguments === 'object'
-          ? (rpc.params.arguments as Record<string, unknown>)
-          : {};
-      const origin = resolvePublicOrigin(req);
+  if (rpc.method === 'resources/list') {
+    return { response: { jsonrpc: '2.0', id: rpc.id, result: { resources: [] } } };
+  }
 
-      try {
-        const result = await executeMcpTool(ctx, toolName, toolArgs, origin);
-        res.json({
+  if (rpc.method === 'resources/templates/list') {
+    return { response: { jsonrpc: '2.0', id: rpc.id, result: { resourceTemplates: [] } } };
+  }
+
+  if (rpc.method === 'prompts/list') {
+    return { response: { jsonrpc: '2.0', id: rpc.id, result: { prompts: [] } } };
+  }
+
+  if (rpc.method === 'tools/call') {
+    const toolName = typeof rpc.params?.name === 'string' ? rpc.params.name : '';
+    const toolArgs =
+      rpc.params?.arguments && typeof rpc.params.arguments === 'object'
+        ? (rpc.params.arguments as Record<string, unknown>)
+        : {};
+
+    try {
+      const result = await executeMcpTool(ctx, toolName, toolArgs, origin);
+      return {
+        response: {
           jsonrpc: '2.0',
           id: rpc.id,
           result: {
             content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
           },
-        });
-      } catch (err) {
-        res.json({
+        },
+      };
+    } catch (err) {
+      return {
+        response: {
           jsonrpc: '2.0',
           id: rpc.id,
           result: {
@@ -361,16 +401,116 @@ export function createMcpRouter(ctx: AppContext): Router {
               },
             ],
           },
-        });
-      }
+        },
+      };
+    }
+  }
+
+  return {
+    response: {
+      jsonrpc: '2.0',
+      id: rpc.id,
+      error: { code: -32601, message: `Method not found: ${rpc.method}` },
+    },
+  };
+}
+
+export function createMcpRouter(ctx: AppContext): Router {
+  const router = Router();
+
+  router.use('/mcp', (_req, res, next) => {
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    next();
+  });
+
+  router.get('/mcp', (req, res) => {
+    const accept = (req.headers.accept ?? '').toLowerCase();
+    if (accept.includes('text/event-stream')) {
+      res.setHeader('Allow', 'POST, OPTIONS, DELETE');
+      res.status(405).json({ error: 'SSE stream not supported on GET /mcp; use POST /mcp' });
       return;
     }
 
     res.json({
-      jsonrpc: '2.0',
-      id: rpc.id,
-      error: { code: -32601, message: `Method not found: ${rpc.method}` },
+      name: OMNIPDF_APP_NAME,
+      version: OMNIPDF_VERSION,
+      transport: 'streamable-http',
+      protocol: 'mcp-jsonrpc-2.0',
+      tools: MCP_TOOLS.map((t) => t.name),
     });
+  });
+
+  router.delete('/mcp', requireChatGptAuth, (_req, res) => {
+    res.status(204).end();
+  });
+
+  router.post('/mcp', requireChatGptAuth, async (req, res) => {
+    const isBatch = Array.isArray(req.body);
+    if (isBatch && (req.body as unknown[]).length === 0) {
+      res.status(400).json({
+        jsonrpc: '2.0',
+        id: null,
+        error: { code: -32600, message: 'Invalid JSON-RPC 2.0 batch request' },
+      });
+      return;
+    }
+
+    const items: unknown[] = isBatch ? (req.body as unknown[]) : [req.body];
+    if (!isBatch) {
+      const singleParsed = McpRpcRequestSchema.safeParse(items[0]);
+      if (!singleParsed.success) {
+        res.status(400).json({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request' },
+        });
+        return;
+      }
+    }
+
+    const origin = resolvePublicOrigin(req);
+    const incomingSessionIdHeader = req.headers['mcp-session-id'];
+    const incomingSessionId =
+      typeof incomingSessionIdHeader === 'string' && incomingSessionIdHeader.trim().length > 0
+        ? incomingSessionIdHeader.trim().slice(0, 128)
+        : undefined;
+
+    const responses: Array<Record<string, unknown>> = [];
+    let initializedProtocolVersion: string | undefined;
+
+    for (const rawItem of items) {
+      const parsed = McpRpcRequestSchema.safeParse(rawItem);
+      if (!parsed.success) {
+        responses.push({
+          jsonrpc: '2.0',
+          id: null,
+          error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request' },
+        });
+        continue;
+      }
+
+      const dispatched = await handleRpcMessage(ctx, parsed.data, origin);
+      if (dispatched.isInitialize && dispatched.protocolVersion) {
+        initializedProtocolVersion = dispatched.protocolVersion;
+      }
+      if (dispatched.response) {
+        responses.push(dispatched.response);
+      }
+    }
+
+    if (initializedProtocolVersion) {
+      res.setHeader('Mcp-Session-Id', incomingSessionId ?? randomUUID());
+      res.setHeader('MCP-Protocol-Version', initializedProtocolVersion);
+    } else if (incomingSessionId) {
+      res.setHeader('Mcp-Session-Id', incomingSessionId);
+    }
+
+    if (responses.length === 0) {
+      res.status(202).end();
+      return;
+    }
+
+    res.json(isBatch ? responses : responses[0]);
   });
 
   return router;
