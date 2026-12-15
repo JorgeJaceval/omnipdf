@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { SQLInputValue } from 'node:sqlite';
+import type { IncomingHttpHeaders } from 'node:http';
 import { Router } from 'express';
 import { z } from 'zod';
 import { extractPdfText } from '@omnipdf/pdf-engine';
@@ -315,6 +316,34 @@ async function executeMcpTool(
 
 type McpRpcRequest = z.infer<typeof McpRpcRequestSchema>;
 
+const MCP_SUPPORTED_VERSIONS = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'] as const;
+const MCP_SERVER_INSTRUCTIONS =
+  'Use create_pdf_from_markdown for ChatGPT-authored reports, bulletins, or guides (mobileOptimized=true), upload_pdf_from_url for public HTTPS PDF links, upload_pdf_base64 for small PDF files, and search/fetch/list_documents to query OmniPDF.';
+
+function isMcpLoggingEnabled(): boolean {
+  return process.env.NODE_ENV !== 'test' && !process.env.VITEST;
+}
+
+function isStateless2026Protocol(headers: IncomingHttpHeaders, rpc: McpRpcRequest): boolean {
+  if (rpc.method === 'server/discover') {
+    return true;
+  }
+  const headerVersion = headers['mcp-protocol-version'];
+  if (typeof headerVersion === 'string' && headerVersion.trim() === '2026-07-28') {
+    return true;
+  }
+  const meta = rpc.params?._meta;
+  if (meta && typeof meta === 'object') {
+    const metaVersion = (meta as Record<string, unknown>)[
+      'io.modelcontextprotocol/protocolVersion'
+    ];
+    if (metaVersion === '2026-07-28') {
+      return true;
+    }
+  }
+  return false;
+}
+
 interface RpcDispatchResult {
   response?: Record<string, unknown>;
   isInitialize?: boolean;
@@ -325,10 +354,36 @@ async function handleRpcMessage(
   ctx: AppContext,
   rpc: McpRpcRequest,
   origin: string,
+  is2026: boolean,
 ): Promise<RpcDispatchResult> {
   const isNotification = rpc.method.startsWith('notifications/') || rpc.id === undefined;
   if (isNotification) {
     return {};
+  }
+
+  if (rpc.method === 'server/discover') {
+    return {
+      protocolVersion: '2026-07-28',
+      response: {
+        jsonrpc: '2.0',
+        id: rpc.id,
+        result: {
+          resultType: 'complete',
+          supportedVersions: [...MCP_SUPPORTED_VERSIONS],
+          capabilities: { tools: { listChanged: false } },
+          _meta: {
+            'io.modelcontextprotocol/serverInfo': {
+              name: OMNIPDF_APP_NAME,
+              title: OMNIPDF_APP_NAME,
+              version: OMNIPDF_VERSION,
+            },
+          },
+          instructions: MCP_SERVER_INSTRUCTIONS,
+          ttlMs: 3_600_000,
+          cacheScope: 'public',
+        },
+      },
+    };
   }
 
   if (rpc.method === 'initialize') {
@@ -344,6 +399,7 @@ async function handleRpcMessage(
           protocolVersion: requestedVersion,
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: OMNIPDF_APP_NAME, version: OMNIPDF_VERSION },
+          instructions: MCP_SERVER_INSTRUCTIONS,
         },
       },
     };
@@ -353,20 +409,48 @@ async function handleRpcMessage(
     return { response: { jsonrpc: '2.0', id: rpc.id, result: {} } };
   }
 
+  const listMetaFields = is2026
+    ? { resultType: 'complete', ttlMs: 300_000, cacheScope: 'public' }
+    : {};
+
   if (rpc.method === 'tools/list') {
-    return { response: { jsonrpc: '2.0', id: rpc.id, result: { tools: MCP_TOOLS } } };
+    return {
+      response: {
+        jsonrpc: '2.0',
+        id: rpc.id,
+        result: { ...listMetaFields, tools: MCP_TOOLS },
+      },
+    };
   }
 
   if (rpc.method === 'resources/list') {
-    return { response: { jsonrpc: '2.0', id: rpc.id, result: { resources: [] } } };
+    return {
+      response: {
+        jsonrpc: '2.0',
+        id: rpc.id,
+        result: { ...listMetaFields, resources: [] },
+      },
+    };
   }
 
   if (rpc.method === 'resources/templates/list') {
-    return { response: { jsonrpc: '2.0', id: rpc.id, result: { resourceTemplates: [] } } };
+    return {
+      response: {
+        jsonrpc: '2.0',
+        id: rpc.id,
+        result: { ...listMetaFields, resourceTemplates: [] },
+      },
+    };
   }
 
   if (rpc.method === 'prompts/list') {
-    return { response: { jsonrpc: '2.0', id: rpc.id, result: { prompts: [] } } };
+    return {
+      response: {
+        jsonrpc: '2.0',
+        id: rpc.id,
+        result: { ...listMetaFields, prompts: [] },
+      },
+    };
   }
 
   if (rpc.method === 'tools/call') {
@@ -383,6 +467,7 @@ async function handleRpcMessage(
           jsonrpc: '2.0',
           id: rpc.id,
           result: {
+            ...(is2026 ? { resultType: 'complete' } : {}),
             content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
           },
         },
@@ -393,6 +478,7 @@ async function handleRpcMessage(
           jsonrpc: '2.0',
           id: rpc.id,
           result: {
+            ...(is2026 ? { resultType: 'complete' } : {}),
             isError: true,
             content: [
               {
@@ -426,21 +512,37 @@ export function createMcpRouter(ctx: AppContext): Router {
   router.get('/mcp', (req, res) => {
     const accept = (req.headers.accept ?? '').toLowerCase();
     if (accept.includes('text/event-stream')) {
+      if (isMcpLoggingEnabled()) {
+        console.info(
+          `[OmniPDF MCP] GET /mcp -> 405 accept="${accept.slice(0, 80)}" ua="${String(req.headers['user-agent'] ?? '').slice(0, 80)}"`,
+        );
+      }
       res.setHeader('Allow', 'POST, OPTIONS, DELETE');
       res.status(405).json({ error: 'SSE stream not supported on GET /mcp; use POST /mcp' });
       return;
     }
 
+    if (isMcpLoggingEnabled()) {
+      console.info(
+        `[OmniPDF MCP] GET /mcp -> 200 accept="${accept.slice(0, 80)}" ua="${String(req.headers['user-agent'] ?? '').slice(0, 80)}"`,
+      );
+    }
     res.json({
       name: OMNIPDF_APP_NAME,
       version: OMNIPDF_VERSION,
       transport: 'streamable-http',
       protocol: 'mcp-jsonrpc-2.0',
+      supportedVersions: [...MCP_SUPPORTED_VERSIONS],
       tools: MCP_TOOLS.map((t) => t.name),
     });
   });
 
-  router.delete('/mcp', requireChatGptAuth, (_req, res) => {
+  router.delete('/mcp', requireChatGptAuth, (req, res) => {
+    if (isMcpLoggingEnabled()) {
+      console.info(
+        `[OmniPDF MCP] DELETE /mcp -> 204 ua="${String(req.headers['user-agent'] ?? '').slice(0, 80)}"`,
+      );
+    }
     res.status(204).end();
   });
 
@@ -459,6 +561,11 @@ export function createMcpRouter(ctx: AppContext): Router {
     if (!isBatch) {
       const singleParsed = McpRpcRequestSchema.safeParse(items[0]);
       if (!singleParsed.success) {
+        if (isMcpLoggingEnabled()) {
+          console.info(
+            `[OmniPDF MCP] POST /mcp -> 400 invalid JSON-RPC accept="${String(req.headers.accept ?? '').slice(0, 80)}"`,
+          );
+        }
         res.status(400).json({
           jsonrpc: '2.0',
           id: null,
@@ -474,9 +581,16 @@ export function createMcpRouter(ctx: AppContext): Router {
       typeof incomingSessionIdHeader === 'string' && incomingSessionIdHeader.trim().length > 0
         ? incomingSessionIdHeader.trim().slice(0, 128)
         : undefined;
+    const rawHeaderVersion = req.headers['mcp-protocol-version'];
+    const validHeaderVersion =
+      typeof rawHeaderVersion === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawHeaderVersion.trim())
+        ? rawHeaderVersion.trim()
+        : undefined;
 
     const responses: Array<Record<string, unknown>> = [];
-    let initializedProtocolVersion: string | undefined;
+    const calledMethods: string[] = [];
+    let hasInitialize = false;
+    let negotiatedVersion: string | undefined;
 
     for (const rawItem of items) {
       const parsed = McpRpcRequestSchema.safeParse(rawItem);
@@ -489,20 +603,36 @@ export function createMcpRouter(ctx: AppContext): Router {
         continue;
       }
 
-      const dispatched = await handleRpcMessage(ctx, parsed.data, origin);
-      if (dispatched.isInitialize && dispatched.protocolVersion) {
-        initializedProtocolVersion = dispatched.protocolVersion;
+      calledMethods.push(parsed.data.method);
+      const is2026 = isStateless2026Protocol(req.headers, parsed.data);
+      const dispatched = await handleRpcMessage(ctx, parsed.data, origin, is2026);
+      if (dispatched.isInitialize) {
+        hasInitialize = true;
+      }
+      if (dispatched.protocolVersion) {
+        negotiatedVersion = dispatched.protocolVersion;
       }
       if (dispatched.response) {
         responses.push(dispatched.response);
       }
     }
 
-    if (initializedProtocolVersion) {
+    const responseVersion = negotiatedVersion ?? validHeaderVersion;
+    if (hasInitialize) {
       res.setHeader('Mcp-Session-Id', incomingSessionId ?? randomUUID());
-      res.setHeader('MCP-Protocol-Version', initializedProtocolVersion);
     } else if (incomingSessionId) {
       res.setHeader('Mcp-Session-Id', incomingSessionId);
+    }
+    if (responseVersion) {
+      res.setHeader('MCP-Protocol-Version', responseVersion);
+    }
+
+    const accept = (req.headers.accept ?? '').toLowerCase();
+    const statusOut = responses.length === 0 ? 202 : 200;
+    if (isMcpLoggingEnabled()) {
+      console.info(
+        `[OmniPDF MCP] POST /mcp -> ${statusOut} methods=[${calledMethods.join(',')}] proto="${responseVersion ?? ''}" accept="${accept.slice(0, 80)}" ua="${String(req.headers['user-agent'] ?? '').slice(0, 80)}"`,
+      );
     }
 
     if (responses.length === 0) {
@@ -510,7 +640,20 @@ export function createMcpRouter(ctx: AppContext): Router {
       return;
     }
 
-    res.json(isBatch ? responses : responses[0]);
+    const payload = isBatch ? responses : responses[0];
+    const prefersSseOnly =
+      accept.includes('text/event-stream') &&
+      !accept.includes('application/json') &&
+      !accept.includes('*/*');
+
+    if (prefersSseOnly) {
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.status(200).send(`event: message\ndata: ${JSON.stringify(payload)}\n\n`);
+      return;
+    }
+
+    res.json(payload);
   });
 
   return router;
