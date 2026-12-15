@@ -1,16 +1,27 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSamplePdf, extractPdfText } from '@omnipdf/pdf-engine';
+import { normalizeClientIp } from '../../src/app.js';
 import { createTestApp, type TestAppContext } from './helpers.js';
 
 describe('@omnipdf/api ChatGPT Connector & MCP integration', () => {
   const contexts: TestAppContext[] = [];
+  const tempDirs: string[] = [];
   const originalToken = process.env.OMNIPDF_CHATGPT_TOKEN;
   const originalApiKey = process.env.OMNIPDF_API_KEY;
 
   afterEach(() => {
     while (contexts.length > 0) {
       contexts.pop()?.cleanup();
+    }
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop();
+      if (dir) {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
     }
     if (originalToken === undefined) {
       delete process.env.OMNIPDF_CHATGPT_TOKEN;
@@ -346,5 +357,114 @@ describe('@omnipdf/api ChatGPT Connector & MCP integration', () => {
       });
     expect(unknownCall.status).toBe(200);
     expect(unknownCall.body.result.isError).toBe(true);
+  });
+
+  it('implements Streamable HTTP MCP discovery, CORS, 405 on GET SSE, 404 on .well-known with static SPA, tool annotations, sessions, batch RPC, and Azure IP normalization', async () => {
+    delete process.env.OMNIPDF_CHATGPT_TOKEN;
+    const staticDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omnipdf-mcp-static-'));
+    tempDirs.push(staticDir);
+    fs.writeFileSync(
+      path.join(staticDir, 'index.html'),
+      '<!doctype html><html><body>OmniPDF SPA</body></html>',
+      'utf-8',
+    );
+
+    const ctx = createTestApp({ staticDir });
+    contexts.push(ctx);
+
+    // .well-known OAuth probes must return 404 JSON even when staticDir has index.html
+    for (const wellKnownPath of [
+      '/.well-known/oauth-protected-resource',
+      '/.well-known/oauth-protected-resource/mcp',
+      '/.well-known/oauth-authorization-server',
+    ]) {
+      const res = await request(ctx.app).get(wellKnownPath);
+      expect(res.status, `Expected 404 for ${wellKnownPath}`).toBe(404);
+      expect(res.headers['content-type']).toContain('application/json');
+      expect(res.headers['cross-origin-resource-policy']).toBe('cross-origin');
+      expect(res.body.error).toBe('Not found');
+    }
+
+    // GET /mcp with Accept: text/event-stream -> 405 Method Not Allowed + Allow header
+    const sseGet = await request(ctx.app).get('/mcp').set('Accept', 'text/event-stream');
+    expect(sseGet.status).toBe(405);
+    expect(sseGet.headers.allow).toContain('POST');
+
+    // GET /mcp without text/event-stream -> 200 metadata
+    const metaGet = await request(ctx.app).get('/mcp').set('Accept', 'application/json');
+    expect(metaGet.status).toBe(200);
+    expect(metaGet.body.transport).toBe('streamable-http');
+
+    // OPTIONS /mcp CORS preflight for ChatGPT
+    const preflight = await request(ctx.app)
+      .options('/mcp')
+      .set('Origin', 'https://chatgpt.com')
+      .set('Access-Control-Request-Method', 'POST')
+      .set('Access-Control-Request-Headers', 'content-type,mcp-session-id');
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers['access-control-allow-origin']).toBe('*');
+    expect(preflight.headers['access-control-allow-headers']).toContain('Mcp-Session-Id');
+    expect(preflight.headers['cross-origin-resource-policy']).toBe('cross-origin');
+
+    // DELETE /mcp -> 204
+    const delRes = await request(ctx.app).delete('/mcp');
+    expect(delRes.status).toBe(204);
+
+    // initialize returns Mcp-Session-Id and MCP-Protocol-Version headers
+    const initRes = await request(ctx.app)
+      .post('/mcp')
+      .send({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2025-06-18' },
+      });
+    expect(initRes.status).toBe(200);
+    expect(initRes.headers['mcp-session-id']).toBeTruthy();
+    expect(initRes.headers['mcp-protocol-version']).toBe('2025-06-18');
+
+    // tools/list returns MCP annotations on all 6 tools
+    const listTools = await request(ctx.app)
+      .post('/mcp')
+      .set('Mcp-Session-Id', initRes.headers['mcp-session-id'] as string)
+      .send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
+    expect(listTools.status).toBe(200);
+    expect(listTools.headers['mcp-session-id']).toBe(initRes.headers['mcp-session-id']);
+    const tools = listTools.body.result.tools as Array<{
+      name: string;
+      annotations?: {
+        readOnlyHint?: boolean;
+        destructiveHint?: boolean;
+        openWorldHint?: boolean;
+      };
+    }>;
+    expect(tools).toHaveLength(6);
+    for (const tool of tools) {
+      expect(typeof tool.annotations?.readOnlyHint).toBe('boolean');
+      expect(tool.annotations?.destructiveHint).toBe(false);
+      expect(typeof tool.annotations?.openWorldHint).toBe('boolean');
+    }
+
+    // resources/list & prompts/list + JSON-RPC batch array
+    const batchRes = await request(ctx.app)
+      .post('/mcp')
+      .send([
+        { jsonrpc: '2.0', method: 'notifications/initialized' },
+        { jsonrpc: '2.0', id: 10, method: 'resources/list' },
+        { jsonrpc: '2.0', id: 11, method: 'prompts/list' },
+        { jsonrpc: '2.0', id: 12, method: 'resources/templates/list' },
+      ]);
+    expect(batchRes.status).toBe(200);
+    expect(Array.isArray(batchRes.body)).toBe(true);
+    expect(batchRes.body).toEqual([
+      { jsonrpc: '2.0', id: 10, result: { resources: [] } },
+      { jsonrpc: '2.0', id: 11, result: { prompts: [] } },
+      { jsonrpc: '2.0', id: 12, result: { resourceTemplates: [] } },
+    ]);
+
+    // normalizeClientIp handles Azure App Service X-Forwarded-For IP:port cleanly
+    expect(normalizeClientIp('181.43.212.18:35112')).toBe('181.43.212.18');
+    expect(normalizeClientIp('[2001:db8::1]:443')).toBe('2001:db8::1');
+    expect(normalizeClientIp('::1')).toBe('::1');
   });
 });
