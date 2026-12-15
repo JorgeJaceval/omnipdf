@@ -190,6 +190,8 @@ export function createApp(options: AppOptions = {}): Express {
             'Accept',
             'Mcp-Session-Id',
             'MCP-Protocol-Version',
+            'Mcp-Name',
+            'Mcp-Method',
           ],
           exposedHeaders: ['Mcp-Session-Id', 'MCP-Protocol-Version'],
         });
@@ -288,8 +290,13 @@ export function createApp(options: AppOptions = {}): Express {
   );
   app.use(createMcpRouter(ctx));
 
-  app.use('/.well-known', (_req, res) => {
+  app.use('/.well-known', (req, res) => {
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    if (!isTestEnv) {
+      console.info(
+        `[OmniPDF MCP] ${req.method} ${req.originalUrl} -> 404 ua="${String(req.headers['user-agent'] ?? '').slice(0, 80)}"`,
+      );
+    }
     res.status(404).json({ error: 'Not found' });
   });
 

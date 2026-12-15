@@ -467,4 +467,71 @@ describe('@omnipdf/api ChatGPT Connector & MCP integration', () => {
     expect(normalizeClientIp('[2001:db8::1]:443')).toBe('2001:db8::1');
     expect(normalizeClientIp('::1')).toBe('::1');
   });
+
+  it('supports MCP 2026-07-28 server/discover, resultType complete payloads, SSE negotiation, and Mcp-Name/Mcp-Method CORS headers', async () => {
+    delete process.env.OMNIPDF_CHATGPT_TOKEN;
+    const ctx = createTestApp();
+    contexts.push(ctx);
+
+    const preflight = await request(ctx.app)
+      .options('/mcp')
+      .set('Origin', 'https://chatgpt.com')
+      .set('Access-Control-Request-Method', 'POST')
+      .set(
+        'Access-Control-Request-Headers',
+        'content-type,mcp-name,mcp-method,mcp-protocol-version',
+      );
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers['access-control-allow-headers']).toContain('Mcp-Name');
+    expect(preflight.headers['access-control-allow-headers']).toContain('Mcp-Method');
+
+    const discoverRes = await request(ctx.app)
+      .post('/mcp')
+      .send({ jsonrpc: '2.0', id: 'disc-1', method: 'server/discover' });
+    expect(discoverRes.status).toBe(200);
+    expect(discoverRes.headers['mcp-protocol-version']).toBe('2026-07-28');
+    expect(discoverRes.body.result.resultType).toBe('complete');
+    expect(discoverRes.body.result.supportedVersions).toContain('2026-07-28');
+    expect(discoverRes.body.result.capabilities.tools).toBeDefined();
+    expect(discoverRes.body.result._meta['io.modelcontextprotocol/serverInfo']).toMatchObject({
+      name: 'OmniPDF',
+    });
+
+    const listTools2026 = await request(ctx.app)
+      .post('/mcp')
+      .set('MCP-Protocol-Version', '2026-07-28')
+      .send({ jsonrpc: '2.0', id: 20, method: 'tools/list' });
+    expect(listTools2026.status).toBe(200);
+    expect(listTools2026.headers['mcp-protocol-version']).toBe('2026-07-28');
+    expect(listTools2026.body.result.resultType).toBe('complete');
+    expect(listTools2026.body.result.tools).toHaveLength(6);
+
+    const call2026 = await request(ctx.app)
+      .post('/mcp')
+      .set('MCP-Protocol-Version', '2026-07-28')
+      .send({
+        jsonrpc: '2.0',
+        id: 21,
+        method: 'tools/call',
+        params: { name: 'list_documents', arguments: { limit: 5 } },
+      });
+    expect(call2026.status).toBe(200);
+    expect(call2026.body.result.resultType).toBe('complete');
+
+    // SSE-only Accept framing on POST /mcp
+    const ssePost = await request(ctx.app)
+      .post('/mcp')
+      .set('Accept', 'text/event-stream')
+      .send({ jsonrpc: '2.0', id: 22, method: 'ping' });
+    expect(ssePost.status).toBe(200);
+    expect(ssePost.headers['content-type']).toContain('text/event-stream');
+    expect(ssePost.text).toContain('event: message\n');
+    const dataLine = ssePost.text.split('\n').find((line) => line.startsWith('data: '));
+    expect(dataLine).toBeDefined();
+    expect(JSON.parse((dataLine ?? '').slice('data: '.length))).toEqual({
+      jsonrpc: '2.0',
+      id: 22,
+      result: {},
+    });
+  });
 });
