@@ -94,6 +94,11 @@ export function ShareTab({
           </div>
         </div>
 
+        <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          Las anotaciones que ya estén incrustadas forman parte del PDF. Desactivar la descarga no
+          impide que quien vea el enlace pueda leer o copiar ese contenido.
+        </p>
+
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="space-y-1 text-xs text-slate-300">
             <span>Título del enlace (opcional)</span>

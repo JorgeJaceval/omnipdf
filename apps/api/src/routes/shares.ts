@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { CreateShareLinkSchema, type ShareLink } from '@omnipdf/shared';
-import { asyncHandler, forbidden, gone, notFound, parseSchema } from '../errors.js';
+import { ApiError, asyncHandler, forbidden, gone, notFound, parseSchema } from '../errors.js';
 import { buildContentDisposition, mapAnnotation, mapShareLink, type DbRow } from '../mappers.js';
 import {
   createShareLinkRecord,
@@ -8,7 +8,7 @@ import {
   requireDocumentById,
   type AppContext,
 } from '../services/documents.js';
-import { getParam, isDownloadFlag } from './helpers.js';
+import { extractDocumentTextWithStats, getParam, isDownloadFlag } from './helpers.js';
 
 function resolveActiveShareByToken(ctx: AppContext, token: string): ShareLink {
   const row = ctx.db.prepare('SELECT * FROM share_links WHERE token = ?').get(token) as
@@ -96,10 +96,29 @@ export function createSharesRouter(ctx: AppContext): Router {
                 'SELECT * FROM annotations WHERE document_id = ? ORDER BY page_number ASC, created_at ASC',
               )
               .all(document.id) as DbRow[]
-          ).map(mapAnnotation)
+          ).map((row, index) => {
+            const annotation = mapAnnotation(row);
+            return {
+              id: `annotation-${index + 1}`,
+              pageNumber: annotation.pageNumber,
+              type: annotation.type,
+              color: annotation.color,
+              ...(annotation.rect !== undefined ? { rect: annotation.rect } : {}),
+              ...(annotation.points !== undefined ? { points: annotation.points } : {}),
+              ...(annotation.content !== undefined ? { content: annotation.content } : {}),
+            };
+          })
         : [];
 
-      res.json({ share, document, annotations });
+      res.json({
+        share: {
+          ...(share.title !== undefined ? { title: share.title } : {}),
+          allowAnnotations: share.allowAnnotations,
+          allowDownload: share.allowDownload,
+        },
+        document: { title: document.title, pageCount: document.pageCount },
+        annotations,
+      });
     }),
   );
 
@@ -121,9 +140,29 @@ export function createSharesRouter(ctx: AppContext): Router {
       res.setHeader('Content-Length', String(bytes.byteLength));
       res.setHeader(
         'Content-Disposition',
-        buildContentDisposition(document.originalFilename || document.title, download),
+        buildContentDisposition(document.title || 'document.pdf', download),
       );
       res.send(Buffer.from(bytes));
+    }),
+  );
+
+  router.get(
+    '/public/shares/:token/text',
+    asyncHandler(async (req, res) => {
+      const token = getParam(req, 'token');
+      const share = resolveActiveShareByToken(ctx, token);
+      const document = requireDocumentById(ctx.db, share.documentId);
+      const bytes = readDocumentBytes(ctx, document.sha256);
+      const payload = await extractDocumentTextWithStats(document, bytes);
+      const currentShare = resolveActiveShareByToken(ctx, token);
+      const currentDocument = requireDocumentById(ctx.db, currentShare.documentId);
+      if (
+        currentShare.documentId !== share.documentId ||
+        currentDocument.sha256 !== document.sha256
+      ) {
+        throw new ApiError(409, 'The shared document changed while text was being prepared');
+      }
+      res.json(payload);
     }),
   );
 

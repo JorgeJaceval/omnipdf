@@ -50,6 +50,8 @@ describe('Adversarial baseline — HTTP hardening, CSP, CORS & public rate-limit
     const r1 = await request(app).get('/api/public/shares/unknown-token-1');
     const r2 = await request(app).get('/api/public/shares/unknown-token-2');
     const r3 = await request(app).get('/api/public/shares/unknown-token-3');
+    expect(r1.headers['cache-control']).toBe('no-store');
+    expect(r3.headers['cache-control']).toBe('no-store');
 
     expect(r1.status).toBe(404);
     expect(r2.status).toBe(404);

@@ -33,7 +33,7 @@ test.describe('OmniPDF E2E — Annotation burn/export and restricted public shar
       const { document: doc } = (await uploadRes.json()) as { document: { id: string } };
       createdDocIds.push(doc.id);
 
-      // Add an annotation, export JSON & MD, and burn annotations into v2
+      // Add an annotation, export JSON & MD, and create a restricted link before burning.
       const annContent = `Nota quemada E2E ${runId}`;
       await page.getByPlaceholder('Texto de la anotación (o dibuja en el PDF)...').fill(annContent);
       await Promise.all([
@@ -58,13 +58,49 @@ test.describe('OmniPDF E2E — Annotation burn/export and restricted public shar
       ]);
       expect(mdDownload.suggestedFilename()).toContain('.md');
 
+      await page.getByTestId('tab-share').click();
+      await page.getByLabel('Permitir ver anotaciones').uncheck();
+      await page.getByLabel('Permitir descarga del PDF').uncheck();
+      await expect(
+        page.getByText(/anotaciones que ya estén incrustadas forman parte del PDF/i),
+      ).toBeVisible();
+      const [priorShareRes] = await Promise.all([
+        page.waitForResponse(
+          (res) =>
+            res.url().endsWith(`/api/documents/${doc.id}/shares`) &&
+            res.request().method() === 'POST',
+        ),
+        page.getByTestId('create-share-btn').click(),
+      ]);
+      expect(priorShareRes.status()).toBe(201);
+      const { share: priorShare } = (await priorShareRes.json()) as { share: { id: string } };
+
+      await page.getByTestId('tab-reader').click();
+      const dismissBurnDialog = page.waitForEvent('dialog').then(async (dialog) => {
+        expect(dialog.message()).toMatch(/permanentemente en el PDF/i);
+        expect(dialog.message()).toMatch(/revocados/i);
+        await dialog.dismiss();
+      });
+      await Promise.all([dismissBurnDialog, page.getByTestId('burn-annotations-btn').click()]);
+      const sharesAfterCancel = (await (
+        await request.get(`/api/documents/${doc.id}/shares`)
+      ).json()) as {
+        shares: Array<{ id: string; revokedAt?: string | null }>;
+      };
+      const stillActive = sharesAfterCancel.shares.find((share) => share.id === priorShare.id);
+      expect(stillActive).toBeDefined();
+      expect(stillActive).not.toHaveProperty('revokedAt');
+
       const [burnRes] = await Promise.all([
         page.waitForResponse(
           (res) =>
             res.url().endsWith(`/api/documents/${doc.id}/annotations/burn`) &&
             res.request().method() === 'POST',
         ),
-        page.getByTestId('burn-annotations-btn').click(),
+        Promise.all([
+          page.waitForEvent('dialog').then((dialog) => dialog.accept()),
+          page.getByTestId('burn-annotations-btn').click(),
+        ]),
       ]);
       expect(burnRes.status()).toBe(200);
 
@@ -75,8 +111,10 @@ test.describe('OmniPDF E2E — Annotation burn/export and restricted public shar
       );
       await expect(page.getByTestId('version-history-section')).toContainText('burn-annotations');
 
-      // Create a restricted share link (no download, no annotations)
       await page.getByTestId('tab-share').click();
+      await expect(page.getByTestId(`share-card-${priorShare.id}`)).toContainText('Revocado');
+
+      // Create a restricted share link (no download, no annotations)
       await page.getByLabel('Permitir ver anotaciones').uncheck();
       await page.getByLabel('Permitir descarga del PDF').uncheck();
 

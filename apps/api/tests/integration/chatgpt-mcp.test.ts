@@ -109,7 +109,9 @@ describe('@omnipdf/api ChatGPT Connector & MCP integration', () => {
     const token = (uploadRes.body.shareUrl as string).split('/share/').pop() ?? '';
     const publicRes = await request(ctx.app).get(`/api/public/shares/${token}`);
     expect(publicRes.status).toBe(200);
-    expect(publicRes.body.document.id).toBe(docId);
+    expect(publicRes.body.document.title).toBe(uploadRes.body.document.title);
+    expect(publicRes.body.document).not.toHaveProperty('id');
+    expect(publicRes.headers['cache-control']).toBe('no-store');
   });
 
   it('ingests Base64 PDFs, public pdfUrl fetches, and openaiFileIdRefs arrays', async () => {
@@ -525,6 +527,7 @@ describe('@omnipdf/api ChatGPT Connector & MCP integration', () => {
       .send({ jsonrpc: '2.0', id: 22, method: 'ping' });
     expect(ssePost.status).toBe(200);
     expect(ssePost.headers['content-type']).toContain('text/event-stream');
+    expect(ssePost.headers['cache-control']).toContain('no-store');
     expect(ssePost.text).toContain('event: message\n');
     const dataLine = ssePost.text.split('\n').find((line) => line.startsWith('data: '));
     expect(dataLine).toBeDefined();

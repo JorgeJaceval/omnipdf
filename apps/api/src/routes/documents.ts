@@ -1,10 +1,14 @@
 import type { SQLInputValue } from 'node:sqlite';
 import { Router } from 'express';
 import multer from 'multer';
-import { extractPdfText } from '@omnipdf/pdf-engine';
-import { MAX_PDF_BYTES, sanitizeFtsQuery, UpdateDocumentSchema } from '@omnipdf/shared';
+import {
+  getVersionsWithBurnedAnnotations,
+  MAX_PDF_BYTES,
+  sanitizeFtsQuery,
+  UpdateDocumentSchema,
+} from '@omnipdf/shared';
 import { upsertDocumentFts, withTransaction } from '../db.js';
-import { asyncHandler, badRequest, notFound, parseSchema, toBadRequest } from '../errors.js';
+import { asyncHandler, badRequest, notFound, parseSchema } from '../errors.js';
 import {
   buildContentDisposition,
   mapDocument,
@@ -24,7 +28,13 @@ import {
   requireDocumentById,
   type AppContext,
 } from '../services/documents.js';
-import { getParam, getQueryString, isDownloadFlag, parseOptionalBooleanQuery } from './helpers.js';
+import {
+  extractDocumentTextWithStats,
+  getParam,
+  getQueryString,
+  isDownloadFlag,
+  parseOptionalBooleanQuery,
+} from './helpers.js';
 
 export function createDocumentsRouter(ctx: AppContext): Router {
   const router = Router();
@@ -268,8 +278,9 @@ export function createDocumentsRouter(ctx: AppContext): Router {
         params.push(input.collectionId);
       }
       if (input.currentPage !== undefined) {
+        const clampedPage = Math.max(1, Math.min(existing.pageCount, input.currentPage));
         setClauses.push('current_page = ?');
-        params.push(input.currentPage);
+        params.push(clampedPage);
       }
       if (input.zoom !== undefined) {
         setClauses.push('zoom = ?');
@@ -353,34 +364,8 @@ export function createDocumentsRouter(ctx: AppContext): Router {
       const id = getParam(req, 'id');
       const doc = requireDocumentById(ctx.db, id);
       const bytes = readDocumentBytes(ctx, doc.sha256);
-
-      let extracted;
-      try {
-        extracted = await extractPdfText(bytes);
-      } catch (error) {
-        throw toBadRequest(error, 'Failed to extract text from PDF');
-      }
-
-      if (
-        extracted.fullText.trim().length === 0 &&
-        doc.ocrApplied &&
-        doc.extractedText &&
-        doc.extractedText.trim().length > 0
-      ) {
-        const fallbackPages =
-          extracted.pages.length > 0
-            ? extracted.pages.map((p, idx) =>
-                idx === 0 ? { pageNumber: p.pageNumber, text: doc.extractedText ?? '' } : p,
-              )
-            : [{ pageNumber: 1, text: doc.extractedText }];
-        res.json({ pages: fallbackPages, fullText: doc.extractedText });
-        return;
-      }
-
-      res.json({
-        pages: extracted.pages,
-        fullText: extracted.fullText,
-      });
+      const payload = await extractDocumentTextWithStats(doc, bytes);
+      res.json(payload);
     }),
   );
 
@@ -412,12 +397,16 @@ export function createDocumentsRouter(ctx: AppContext): Router {
 
       const targetVersion = mapDocumentVersion(row);
       const bytes = readDocumentBytes(ctx, targetVersion.sha256);
+      const hasBurnedAnnotations = getVersionsWithBurnedAnnotations(
+        getDocumentVersions(ctx.db, id),
+      ).has(targetVersion.id);
 
       const { document, version } = await commitDocumentMutation(ctx, {
         documentId: id,
         bytes,
         operation: 'restore',
         note: `Restored from version ${targetVersion.versionNumber}`,
+        revokeRestrictedShares: hasBurnedAnnotations,
       });
 
       res.json({ document, version });
