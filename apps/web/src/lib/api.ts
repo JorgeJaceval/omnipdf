@@ -67,6 +67,8 @@ export interface ExtractedPageText {
 export interface DocumentTextResponse {
   pages: ExtractedPageText[];
   fullText: string;
+  wordCount?: number;
+  estimatedReadingMinutes?: number;
 }
 
 export interface CompressPdfStats {
@@ -76,9 +78,12 @@ export interface CompressPdfStats {
 }
 
 export interface PublicShareResponse {
-  share: ShareLink;
-  document: Document;
-  annotations: Annotation[];
+  share: { title?: string; allowAnnotations: boolean; allowDownload: boolean };
+  document: { title: string; pageCount: number };
+  annotations: Array<
+    Pick<Annotation, 'id' | 'pageNumber' | 'type' | 'color'> &
+      Partial<Pick<Annotation, 'rect' | 'points' | 'content'>>
+  >;
 }
 
 export interface ChatGptStatusResponse {
@@ -419,6 +424,10 @@ export const api = {
   getPublicShareFileUrl(token: string, options?: { download?: boolean }): string {
     const query = options?.download ? '?download=1' : '';
     return `/api/public/shares/${encodeURIComponent(token)}/file${query}`;
+  },
+
+  getPublicShareText(token: string): Promise<DocumentTextResponse> {
+    return requestJson(`/api/public/shares/${encodeURIComponent(token)}/text`);
   },
 
   // Page Studio & Workbench

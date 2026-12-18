@@ -16,5 +16,22 @@
       'Segoe UI',
       Roboto,
       sans-serif;
+    text-rendering: optimizeLegibility;
+    font-feature-settings:
+      'kern' 1,
+      'liga' 1;
   }
+}
+
+.reader-guide-active > p,
+.reader-guide-active > ul > li {
+  border-radius: 0.5rem;
+  padding-inline: 0.5rem;
+  margin-inline: -0.5rem;
+  transition: background-color 140ms ease;
+}
+
+.reader-guide-active > p:hover,
+.reader-guide-active > ul > li:hover {
+  background-color: color-mix(in srgb, currentColor 7%, transparent);
 }

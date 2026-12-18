@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -20,6 +20,33 @@ vi.mock('pdfjs-dist', () => createPdfJsMock());
 vi.mock('pdfjs-dist/build/pdf.worker.min.mjs?url', () => ({ default: 'mock-pdf-worker.mjs' }));
 
 import { App } from '../../src/App';
+import { getReaderThemePresentation } from '../../src/lib/format';
+
+interface DeferredResponse {
+  promise: Promise<Response>;
+  resolve: (response: Response) => void;
+}
+
+function deferredResponse(): DeferredResponse {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+// Entrega una respuesta retenida y deja que terminen las cadenas de promesas de la app.
+async function settle(reply: DeferredResponse | undefined, response: Response) {
+  if (!reply) throw new Error('La petición esperada todavía no se ha emitido');
+  await act(async () => {
+    reply.resolve(response);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  });
+}
+
+function pageBodyOf(init?: RequestInit): { currentPage?: number } {
+  return JSON.parse(String(init?.body ?? '{}')) as { currentPage?: number };
+}
 
 describe('App component — biblioteca, FTS5 y navegación', () => {
   const fetchMock = vi.fn<typeof fetch>();
@@ -147,5 +174,160 @@ describe('App component — biblioteca, FTS5 y navegación', () => {
     );
     expect(postCall).toBeDefined();
     expect(postCall?.[1]?.body).toBeInstanceOf(FormData);
+  });
+
+  // Sustituye las respuestas de las rutas indicadas; el resto usa la simulación de beforeEach.
+  const overrideFetch = (
+    handler: (
+      url: string,
+      method: string,
+      init?: RequestInit,
+    ) => Response | Promise<Response> | undefined,
+  ) => {
+    const base = fetchMock.getMockImplementation();
+    fetchMock.mockImplementation(async (input, init) => {
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const method = (init?.method ?? 'GET').toUpperCase();
+      const custom = handler(url, method, init);
+      if (custom) return custom;
+      return base ? base(input, init) : jsonResponse({});
+    });
+  };
+
+  it('la respuesta tardía del detalle no revierte la página si el lector ya navegó', async () => {
+    const user = userEvent.setup();
+    const detail = deferredResponse();
+    overrideFetch((url, method, init) => {
+      if (method === 'GET' && url === '/api/documents/doc-1') return detail.promise;
+      if (method === 'PATCH' && url === '/api/documents/doc-1') {
+        return jsonResponse({
+          document: { ...sampleDoc1, currentPage: pageBodyOf(init).currentPage },
+        });
+      }
+      return undefined;
+    });
+
+    render(<App />);
+    expect(await screen.findByTestId('reader-page-indicator')).toHaveTextContent('Página 1 / 4');
+
+    await user.click(screen.getByRole('button', { name: 'Página siguiente' }));
+    expect(screen.getByTestId('reader-page-indicator')).toHaveTextContent('Página 2 / 4');
+
+    // El detalle llega con la página guardada antes del cambio (1).
+    await settle(
+      detail,
+      jsonResponse({
+        document: sampleDoc1,
+        versions: sampleVersions,
+        annotationsCount: 1,
+        notesCount: 1,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(([input]) =>
+          String(input).endsWith('/api/documents/doc-1/annotations'),
+        ),
+      ).toBe(true);
+    });
+    expect(screen.getByTestId('reader-page-indicator')).toHaveTextContent('Página 2 / 4');
+  });
+
+  it('el salto de enlace profundo sigue aplicándose si el lector no navegó durante la carga', async () => {
+    window.history.pushState({}, '', '/?doc=doc-1&page=3');
+    render(<App />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('reader-page-indicator')).toHaveTextContent('Página 3 / 4');
+    });
+  });
+
+  it('envía los PATCH de página en orden y una respuesta antigua no revierte página ni lista', async () => {
+    const user = userEvent.setup();
+    const bodies: Array<{ currentPage?: number }> = [];
+    const replies: DeferredResponse[] = [];
+    overrideFetch((url, method, init) => {
+      if (method === 'PATCH' && url === '/api/documents/doc-1') {
+        bodies.push(pageBodyOf(init));
+        const reply = deferredResponse();
+        replies.push(reply);
+        return reply.promise;
+      }
+      return undefined;
+    });
+
+    render(<App />);
+    expect(await screen.findByTestId('reader-page-indicator')).toHaveTextContent('Página 1 / 4');
+
+    await user.click(screen.getByRole('button', { name: 'Página siguiente' }));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    await user.click(screen.getByRole('button', { name: 'Página siguiente' }));
+    expect(screen.getByTestId('reader-page-indicator')).toHaveTextContent('Página 3 / 4');
+
+    // El segundo PATCH no sale hasta que responde el primero.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(bodies).toHaveLength(1);
+
+    await settle(replies[0], jsonResponse({ document: { ...sampleDoc1, currentPage: 2 } }));
+    await waitFor(() => expect(bodies).toHaveLength(2));
+    // La respuesta antigua (página 2) no revierte ni el lector ni la fila de la lista.
+    expect(screen.getByTestId('reader-page-indicator')).toHaveTextContent('Página 3 / 4');
+    expect(screen.getByTestId('document-item-doc-1')).toHaveTextContent('Pág. 3/4');
+
+    await settle(replies[1], jsonResponse({ document: { ...sampleDoc1, currentPage: 3 } }));
+    expect(bodies).toEqual([{ currentPage: 2 }, { currentPage: 3 }]);
+    expect(screen.getByTestId('document-item-doc-1')).toHaveTextContent('Pág. 3/4');
+  });
+
+  it('un PATCH de página fallido no bloquea los siguientes y su aviso usa las clases de la presentación', async () => {
+    const user = userEvent.setup();
+    const bodies: Array<{ currentPage?: number }> = [];
+    const replies: DeferredResponse[] = [];
+    overrideFetch((url, method, init) => {
+      if (method === 'PATCH' && url === '/api/documents/doc-1') {
+        bodies.push(pageBodyOf(init));
+        const reply = deferredResponse();
+        replies.push(reply);
+        return reply.promise;
+      }
+      return undefined;
+    });
+
+    render(<App />);
+    expect(await screen.findByTestId('reader-page-indicator')).toHaveTextContent('Página 1 / 4');
+
+    await user.click(screen.getByRole('button', { name: 'Página siguiente' }));
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    await user.click(screen.getByRole('button', { name: 'Página siguiente' }));
+
+    await settle(replies[0], jsonResponse({ error: 'Fallo simulado' }, 500));
+    await waitFor(() => expect(bodies).toHaveLength(2));
+
+    const errorNotice = await screen.findByRole('status');
+    const { noticeErrorClass } = getReaderThemePresentation('light', false);
+    expect(errorNotice).toHaveClass(...noticeErrorClass.split(' '));
+    expect(errorNotice.className).not.toContain('text-rose-200');
+
+    await settle(replies[1], jsonResponse({ document: { ...sampleDoc1, currentPage: 3 } }));
+    expect(screen.getByTestId('reader-page-indicator')).toHaveTextContent('Página 3 / 4');
+    expect(screen.getByTestId('document-item-doc-1')).toHaveTextContent('Pág. 3/4');
+  });
+
+  it('en el lector claro el aviso usa las clases de presentación y el botón de cerrar se ve sobre fondo claro', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByTestId('tab-reader')).toHaveAttribute('aria-current', 'page');
+    await user.click(await screen.findByTestId('install-pwa-btn'));
+
+    const notice = await screen.findByRole('status');
+    const { noticeSuccessClass } = getReaderThemePresentation('light', false);
+    expect(notice).toHaveClass(...noticeSuccessClass.split(' '));
+    expect(notice.className).not.toContain('text-emerald-200');
+    expect(within(notice).getByRole('button', { name: 'Cerrar notificación' })).toHaveClass(
+      'hover:bg-black/10',
+    );
   });
 });

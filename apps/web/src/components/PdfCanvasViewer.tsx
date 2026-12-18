@@ -20,7 +20,10 @@ export interface PdfCanvasViewerProps {
   zoom: number;
   theme: ReaderTheme;
   protectImages: boolean;
-  annotations: Annotation[];
+  annotations: Array<
+    Pick<Annotation, 'id' | 'pageNumber' | 'type' | 'color'> &
+      Partial<Pick<Annotation, 'rect' | 'points' | 'content'>>
+  >;
   activeTool?: AnnotationType | 'select';
   activeColor?: string;
   annotationText?: string;

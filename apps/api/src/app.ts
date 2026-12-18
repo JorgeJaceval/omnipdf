@@ -145,6 +145,14 @@ export function createApp(options: AppOptions = {}): Express {
   app.locals.closeDb = () => dbHandle.close();
   app.locals.dataDir = dataDir;
 
+  // API and MCP responses may contain private library data or share tokens/results.
+  // Keep this ahead of parsers, rate limiters, routes, and error handling so failures
+  // receive the same cache policy. Static assets are mounted later and are unaffected.
+  app.use(['/api', '/mcp'], (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
   const allowedOrigins = resolveAllowedOrigins(options.allowedOrigins);
 
   app.use(

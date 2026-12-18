@@ -218,7 +218,12 @@ export function sanitizeContentDispositionFilename(raw: string): string {
   if (withExt.length <= 180) {
     return withExt;
   }
-  return `${withExt.slice(0, 176)}.pdf`;
+  // Avoid cutting a UTF-16 surrogate pair; encodeURIComponent rejects lone surrogates.
+  let stem = withExt.slice(0, 176);
+  if (/[\uD800-\uDBFF]$/.test(stem)) {
+    stem = stem.slice(0, -1);
+  }
+  return `${stem}.pdf`;
 }
 
 function encodeRfc5987ValueChars(value: string): string {

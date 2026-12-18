@@ -330,7 +330,10 @@ export function buildOpenApiSpec(): Record<string, unknown> {
           summary: 'Inspect public share link metadata, document, and optional annotations',
           parameters: [{ name: 'token', in: 'path', required: true, schema: { type: 'string' } }],
           responses: {
-            '200': { description: 'Shared document payload' },
+            '200': {
+              description:
+                'Minimal public projection: share title/permissions, document title/page count, and annotations only when enabled. Internal identifiers, tags, progress, extracted text, and hashes are omitted.',
+            },
             '404': { description: 'Share link not found' },
             '410': { description: 'Share link expired or revoked' },
           },
@@ -349,6 +352,21 @@ export function buildOpenApiSpec(): Record<string, unknown> {
             '403': { description: 'Download disabled on share link' },
             '404': { description: 'Share link not found' },
             '410': { description: 'Share link expired or revoked' },
+          },
+        },
+      },
+      '/api/public/shares/{token}/text': {
+        get: {
+          tags: ['Shares'],
+          summary: 'Read extracted text for an active public share',
+          description:
+            'Returns per-page and full extracted PDF text for public reflow reading. The share is revalidated after extraction; revoked or expired links are rejected.',
+          parameters: [{ name: 'token', in: 'path', required: true, schema: { type: 'string' } }],
+          responses: {
+            '200': { description: 'Extracted text pages and full text' },
+            '404': { description: 'Share link not found' },
+            '410': { description: 'Share link expired or revoked' },
+            '409': { description: 'Shared document changed during extraction' },
           },
         },
       },

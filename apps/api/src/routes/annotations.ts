@@ -224,6 +224,7 @@ export function createAnnotationsRouter(ctx: AppContext): Router {
         bytes: burnedBytes,
         operation: 'burn-annotations',
         note: `Burned ${annotations.length} annotation(s)`,
+        revokeRestrictedShares: annotations.length > 0,
       });
 
       res.json({ document, version });

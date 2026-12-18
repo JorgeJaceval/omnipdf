@@ -49,6 +49,7 @@ export interface CommitDocumentMutationParams {
   bytes: Uint8Array;
   operation: string;
   note?: string;
+  revokeRestrictedShares?: boolean;
 }
 
 export function getDefaultWorkspaceId(db: DatabaseSync): string {
@@ -348,6 +349,15 @@ export async function commitDocumentMutation(
       );
 
     upsertDocumentFts(ctx.db, existing.id, existing.title, extractedText);
+
+    if (params.revokeRestrictedShares) {
+      ctx.db
+        .prepare(
+          `UPDATE share_links SET revoked_at = COALESCE(revoked_at, ?)
+           WHERE document_id = ? AND allow_annotations = 0 AND revoked_at IS NULL`,
+        )
+        .run(now, existing.id);
+    }
 
     return ctx.db.prepare('SELECT * FROM document_versions WHERE id = ?').get(versionId) as DbRow;
   });

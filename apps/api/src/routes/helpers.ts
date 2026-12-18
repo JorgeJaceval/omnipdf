@@ -1,5 +1,11 @@
 import type { Request } from 'express';
-import { badRequest } from '../errors.js';
+import {
+  extractPdfText,
+  type ExtractedPdfPageText,
+  type ExtractedPdfText,
+} from '@omnipdf/pdf-engine';
+import type { Document } from '@omnipdf/shared';
+import { badRequest, toBadRequest } from '../errors.js';
 
 export function getParam(req: Request, key: string): string {
   const value = req.params[key];
@@ -41,4 +47,65 @@ export function isDownloadFlag(value: unknown): boolean {
   }
   const lowered = raw.trim().toLowerCase();
   return lowered === '1' || lowered === 'true';
+}
+
+export interface ReadingStats {
+  wordCount: number;
+  estimatedReadingMinutes: number;
+}
+
+export interface DocumentTextPayload extends ReadingStats {
+  pages: ExtractedPdfPageText[];
+  fullText: string;
+}
+
+/** Counts words and estimates reading time in minutes at ~220 wpm. */
+export function computeReadingStats(fullText: string): ReadingStats {
+  const trimmed = fullText.trim();
+  if (trimmed.length === 0) {
+    return { wordCount: 0, estimatedReadingMinutes: 0 };
+  }
+  const wordCount = trimmed.split(/\s+/).filter(Boolean).length;
+  return {
+    wordCount,
+    estimatedReadingMinutes: wordCount === 0 ? 0 : Math.max(1, Math.ceil(wordCount / 220)),
+  };
+}
+
+/** Extracts per-page PDF text (with OCR fallback) alongside reading time metrics. */
+export async function extractDocumentTextWithStats(
+  doc: Pick<Document, 'ocrApplied' | 'extractedText'>,
+  bytes: Uint8Array,
+): Promise<DocumentTextPayload> {
+  let extracted: ExtractedPdfText;
+  try {
+    extracted = await extractPdfText(bytes);
+  } catch (error) {
+    throw toBadRequest(error, 'Failed to extract text from PDF');
+  }
+
+  if (
+    extracted.fullText.trim().length === 0 &&
+    doc.ocrApplied &&
+    doc.extractedText &&
+    doc.extractedText.trim().length > 0
+  ) {
+    const fallbackPages =
+      extracted.pages.length > 0
+        ? extracted.pages.map((p, idx) =>
+            idx === 0 ? { pageNumber: p.pageNumber, text: doc.extractedText ?? '' } : p,
+          )
+        : [{ pageNumber: 1, text: doc.extractedText }];
+    return {
+      pages: fallbackPages,
+      fullText: doc.extractedText,
+      ...computeReadingStats(doc.extractedText),
+    };
+  }
+
+  return {
+    pages: extracted.pages,
+    fullText: extracted.fullText,
+    ...computeReadingStats(extracted.fullText),
+  };
 }

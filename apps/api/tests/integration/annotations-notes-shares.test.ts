@@ -218,8 +218,14 @@ describe('@omnipdf/api annotations, bidirectional notes, and share links', () =>
     // Share 1 public metadata includes annotations
     const pub1 = await request(ctx.app).get(`/api/public/shares/${share1.token}`);
     expect(pub1.status).toBe(200);
-    expect(pub1.body.document.id).toBe(docId);
+    expect(pub1.body.document).toEqual({ title: 'Shared Spec', pageCount: 1 });
     expect(pub1.body.annotations).toHaveLength(1);
+    expect(pub1.body.annotations[0].documentId).toBeUndefined();
+    expect(pub1.body.annotations[0].author).toBeUndefined();
+    expect(pub1.body.annotations[0].id).toBe('annotation-1');
+    expect(pub1.body.share.id).toBeUndefined();
+    expect(pub1.body.share.token).toBeUndefined();
+    expect(pub1.headers['cache-control']).toBe('no-store');
 
     // Share 1 file: inline allowed, download=1 forbidden (403)
     const pub1Inline = await request(ctx.app).get(`/api/public/shares/${share1.token}/file`);
@@ -235,6 +241,11 @@ describe('@omnipdf/api annotations, bidirectional notes, and share links', () =>
     const pub2 = await request(ctx.app).get(`/api/public/shares/${share2.token}`);
     expect(pub2.status).toBe(200);
     expect(pub2.body.annotations).toEqual([]);
+
+    const publicText = await request(ctx.app).get(`/api/public/shares/${share2.token}/text`);
+    expect(publicText.status).toBe(200);
+    expect(publicText.headers['cache-control']).toBe('no-store');
+    expect(publicText.body.fullText).toContain('Confidential share content');
 
     const pub2Download = await request(ctx.app).get(
       `/api/public/shares/${share2.token}/file?download=1`,
@@ -259,5 +270,72 @@ describe('@omnipdf/api annotations, bidirectional notes, and share links', () =>
     expect(pub1Revoked.status).toBe(410);
     const pub1RevokedFile = await request(ctx.app).get(`/api/public/shares/${share1.token}/file`);
     expect(pub1RevokedFile.status).toBe(410);
+  });
+
+  it('revokes only restricted shares when annotations are burned or restored from a burned version', async () => {
+    const up = await uploadTestPdf(ctx.app, await createSamplePdf(['Share-safe source']), {
+      title: 'Mutation share',
+    });
+    const docId = up.body.document.id as string;
+    await request(ctx.app).post(`/api/documents/${docId}/annotations`).send({
+      pageNumber: 1,
+      type: 'sticky',
+      content: 'burned private note',
+    });
+    const restricted = (
+      await request(ctx.app)
+        .post(`/api/documents/${docId}/shares`)
+        .send({ allowAnnotations: false, allowDownload: true })
+    ).body.share as ShareLink;
+    const authorized = (
+      await request(ctx.app)
+        .post(`/api/documents/${docId}/shares`)
+        .send({ allowAnnotations: true, allowDownload: true })
+    ).body.share as ShareLink;
+
+    const burn = await request(ctx.app).post(`/api/documents/${docId}/annotations/burn`);
+    expect(burn.status).toBe(200);
+    const watermarked = await request(ctx.app)
+      .post(`/api/documents/${docId}/workbench/watermark`)
+      .send({ text: 'COPY', opacity: 0.3, color: '#ef4444' });
+    expect(watermarked.status).toBe(200);
+    expect((await request(ctx.app).get(`/api/public/shares/${restricted.token}`)).status).toBe(410);
+    expect((await request(ctx.app).get(`/api/public/shares/${authorized.token}`)).status).toBe(200);
+
+    const afterBurnRestricted = (
+      await request(ctx.app)
+        .post(`/api/documents/${docId}/shares`)
+        .send({ allowAnnotations: false, allowDownload: true })
+    ).body.share as ShareLink;
+    const afterBurnAuthorized = (
+      await request(ctx.app)
+        .post(`/api/documents/${docId}/shares`)
+        .send({ allowAnnotations: true, allowDownload: true })
+    ).body.share as ShareLink;
+    const versions = await request(ctx.app).get(`/api/documents/${docId}/versions`);
+    const burnedVersionId = versions.body.versions.find(
+      (version: { operation: string }) => version.operation === 'watermark',
+    ).id as string;
+    const cleanVersionId = versions.body.versions.find(
+      (version: { versionNumber: number }) => version.versionNumber === 1,
+    ).id as string;
+    const restoreClean = await request(ctx.app).post(
+      `/api/documents/${docId}/versions/${cleanVersionId}/restore`,
+    );
+    expect(restoreClean.status).toBe(200);
+    expect(
+      (await request(ctx.app).get(`/api/public/shares/${afterBurnRestricted.token}`)).status,
+    ).toBe(200);
+
+    const restore = await request(ctx.app).post(
+      `/api/documents/${docId}/versions/${burnedVersionId}/restore`,
+    );
+    expect(restore.status).toBe(200);
+    expect(
+      (await request(ctx.app).get(`/api/public/shares/${afterBurnRestricted.token}`)).status,
+    ).toBe(410);
+    expect(
+      (await request(ctx.app).get(`/api/public/shares/${afterBurnAuthorized.token}`)).status,
+    ).toBe(200);
   });
 });

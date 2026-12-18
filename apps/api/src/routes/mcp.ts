@@ -648,7 +648,7 @@ export function createMcpRouter(ctx: AppContext): Router {
 
     if (prefersSseOnly) {
       res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Cache-Control', 'no-cache, no-store');
       res.status(200).send(`event: message\ndata: ${JSON.stringify(payload)}\n\n`);
       return;
     }
