@@ -65,10 +65,13 @@ test.describe('OmniPDF E2E — ChatGPT upload, MCP, and comfortable mobile readi
       await expect(page.getByTestId('reader-reflow-stage')).toBeVisible();
       await expect(page.getByTestId('reader-reflow-stage')).toContainText(runMarker);
 
-      // Font size adjustment works comfortably on mobile
+      // Font size adjustment lives in Ajustes de lectura on mobile
+      await page.getByTestId('reader-typography-toggle').click();
+      await expect(page.getByTestId('reader-settings-panel')).toBeVisible();
       await expect(page.getByTestId('reflow-font-size')).toHaveText('18px');
       await page.getByTestId('reflow-font-increase').click();
       await expect(page.getByTestId('reflow-font-size')).toHaveText('20px');
+      await page.getByRole('button', { name: 'Cerrar ajustes de lectura' }).click();
 
       // Switch to PDF mode with mobile fit-width active by default
       await page.getByTestId('reader-mode-pdf').click();
@@ -78,7 +81,8 @@ test.describe('OmniPDF E2E — ChatGPT upload, MCP, and comfortable mobile readi
         'true',
       );
 
-      // Open ChatGPT modal from mobile header button
+      // Open ChatGPT modal from the Más menu
+      await page.getByTestId('app-more-menu-toggle').click();
       await page.getByTestId('open-chatgpt-modal-btn').click();
       await expect(page.getByTestId('chatgpt-connect-modal')).toBeVisible();
       await expect(page.getByTestId('chatgpt-openapi-url')).toContainText(

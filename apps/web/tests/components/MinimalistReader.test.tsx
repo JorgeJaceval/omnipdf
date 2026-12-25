@@ -276,11 +276,13 @@ describe('MinimalistReader — ergonomía tipográfica, glosario de contexto y p
     await screen.findByTestId('reflow-article');
 
     // Typing inside page jump input MUST NOT trigger Zen or skip pages on 'f' / 'j'
+    await user.click(screen.getByTestId('reader-typography-toggle'));
     const pageInput = screen.getByLabelText('Ir a página');
     await user.click(pageInput);
     fireEvent.keyDown(pageInput, { key: 'f' });
     expect(screen.queryByTestId('zen-reader-overlay')).not.toBeInTheDocument();
     pageInput.blur();
+    await user.click(screen.getByRole('button', { name: 'Cerrar ajustes de lectura' }));
 
     // ArrowRight & j navigate forward; ArrowLeft & k navigate back
     fireEvent.keyDown(window, { key: 'PageDown' });
@@ -346,6 +348,9 @@ describe('MinimalistReader — ergonomía tipográfica, glosario de contexto y p
     const user = userEvent.setup();
     render(<ReaderTestHarness initialMode="pdf" onCreateAnnotation={onCreateAnnotation} />);
     await user.click(screen.getByRole('button', { name: 'Nota adhesiva' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('pdf-loading')).not.toBeInTheDocument();
+    });
     const canvas = screen.getByTestId('reader-canvas-stage').querySelector('canvas');
     expect(canvas).not.toBeNull();
     fireEvent.pointerDown(canvas!, { pointerType: 'touch', clientX: 20, clientY: 20 });

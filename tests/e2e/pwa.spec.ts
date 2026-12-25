@@ -36,6 +36,7 @@ test.describe('OmniPDF E2E — PWA installability & manifest/service worker deli
       'href',
       '/manifest.webmanifest',
     );
+    await page.getByTestId('app-more-menu-toggle').click();
     await expect(page.getByTestId('install-pwa-btn')).toBeVisible();
   });
 });

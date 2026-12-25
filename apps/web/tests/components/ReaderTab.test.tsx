@@ -62,6 +62,9 @@ describe('ReaderTab — temas de lectura, proteger imágenes y persistencia PATC
 
     expect(screen.getByTestId('reader-page-indicator')).toHaveTextContent('Página 1 / 4');
 
+    await user.click(screen.getByTestId('reader-typography-toggle'));
+    expect(screen.getByTestId('reader-settings-panel')).toBeInTheDocument();
+
     // Switch to dark theme
     await user.click(screen.getByTestId('theme-dark'));
     expect(patchSpy).toHaveBeenCalledWith({ readerTheme: 'dark' });

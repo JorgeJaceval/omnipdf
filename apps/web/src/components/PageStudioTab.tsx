@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { parsePageRange } from '@omnipdf/shared';
 import type { Document, PageStudioApplyInput, PageStudioOperation } from '@omnipdf/shared';
-import { loadPdfDocument, renderPdfPageToCanvas } from '../lib/pdf';
+import { isPdfRenderCancelled, loadPdfDocument, startPdfPageRenderToCanvas } from '../lib/pdf';
 import type { PdfDocumentProxy } from '../lib/pdf';
 
 type PageRotation = 0 | 90 | 180 | 270;
@@ -58,20 +58,37 @@ function ThumbnailCanvas({
       return;
     }
     let cancelled = false;
-    renderPdfPageToCanvas(pdfDoc, pageNumber, canvasRef.current, 0.35, rotation)
-      .then((res) => {
-        if (!cancelled) {
-          setRendered(res.rendered);
+    let task: { cancel: () => void; promise: Promise<{ rendered: boolean }> } | null = null;
+    let pagePromise: Promise<{ rotate?: number }>;
+    try {
+      pagePromise = pdfDoc.getPage(pageNumber);
+    } catch {
+      setRendered(false);
+      return;
+    }
+    void pagePromise
+      .then((page) => {
+        if (cancelled || !canvasRef.current) {
+          return;
         }
+        const inherent = typeof page.rotate === 'number' ? page.rotate : 0;
+        const total = (((inherent + rotation) % 360) + 360) % 360;
+        task = startPdfPageRenderToCanvas(pdfDoc, pageNumber, canvasRef.current, 0.35, total);
+        return task.promise.then((res) => {
+          if (!cancelled) {
+            setRendered(res.rendered);
+          }
+        });
       })
-      .catch(() => {
-        if (!cancelled) {
+      .catch((error: unknown) => {
+        if (!cancelled && !isPdfRenderCancelled(error)) {
           setRendered(false);
         }
       });
 
     return () => {
       cancelled = true;
+      task?.cancel();
     };
   }, [pdfDoc, pageNumber, rotation]);
 
@@ -82,10 +99,7 @@ function ThumbnailCanvas({
         className={`max-h-full max-w-full object-contain ${rendered ? 'block' : 'hidden'}`}
       />
       {!rendered && (
-        <div
-          style={{ transform: `rotate(${rotation}deg)` }}
-          className="flex h-24 w-18 flex-col items-center justify-center rounded border border-slate-600 bg-slate-800/90 text-xs font-semibold text-slate-200 transition-transform"
-        >
+        <div className="flex h-24 w-18 flex-col items-center justify-center rounded border border-slate-600 bg-slate-800/90 text-xs font-semibold text-slate-200">
           <span>Pág. {pageNumber}</span>
           {rotation !== 0 && <span className="mt-1 text-[10px] text-indigo-300">{rotation}°</span>}
         </div>
@@ -117,6 +131,7 @@ export function PageStudioTab({
   useEffect(() => {
     let cancelled = false;
     let loaded: PdfDocumentProxy | null = null;
+    setPdfDoc(null);
     loadPdfDocument(fileUrl)
       .then((d) => {
         if (cancelled) {

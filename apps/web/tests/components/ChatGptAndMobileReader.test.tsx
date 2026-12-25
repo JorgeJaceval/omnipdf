@@ -232,9 +232,11 @@ describe('ChatGptConnectModal & Mobile Reflow Reader', () => {
       />,
     );
 
-    // Fit width toggle in PDF mode
+    // Fit width toggle lives in Ajustes de lectura
+    await user.click(screen.getByTestId('reader-typography-toggle'));
     const fitBtn = screen.getByTestId('fit-width-toggle');
     await user.click(fitBtn);
+    await user.click(screen.getByTestId('reader-typography-toggle'));
     expect(screen.getByTestId('reader-canvas-stage')).toHaveAttribute('data-fit-width');
 
     // Switch to Texto cómodo (reflow)
@@ -266,6 +268,7 @@ describe('ChatGptConnectModal & Mobile Reflow Reader', () => {
     expect(screen.getByRole('heading', { name: 'Informe Seguridad 2026' })).toBeInTheDocument();
     expect(await screen.findByText('Segundo párrafo legible en celular.')).toBeInTheDocument();
 
+    await user.click(screen.getByTestId('app-more-menu-toggle'));
     await user.click(screen.getByTestId('open-chatgpt-modal-btn'));
     expect(await screen.findByTestId('chatgpt-connect-modal')).toBeInTheDocument();
   });

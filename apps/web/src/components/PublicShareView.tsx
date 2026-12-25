@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { TouchEvent as ReactTouchEvent } from 'react';
+import type { FormEvent, TouchEvent as ReactTouchEvent } from 'react';
 import {
   AlertCircle,
   AlignLeft,
@@ -13,11 +13,8 @@ import {
   Lock,
   Maximize2,
   Minimize2,
-  Shield,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
-import { OMNIPDF_APP_NAME, READER_THEMES } from '@omnipdf/shared';
+import { OMNIPDF_APP_NAME } from '@omnipdf/shared';
 import type { ReaderTheme } from '@omnipdf/shared';
 import { api, ApiError, type ExtractedPageText, type PublicShareResponse } from '../lib/api';
 import { ANNOTATION_TYPE_LABELS, getReaderThemePresentation } from '../lib/format';
@@ -33,22 +30,18 @@ import {
   saveReaderPreferences,
   type ReaderPreferences,
 } from '../lib/reader';
+import { useIsDesktopLayout } from '../lib/layout';
+import { useReaderToolbarFit } from '../lib/readerToolbarFit';
+import { MobileReaderBottomBar } from './MobileReaderBottomBar';
 import { PdfCanvasViewer } from './PdfCanvasViewer';
 import { ReaderContextDrawer } from './ReaderContextDrawer';
-import { ReaderTypographyPopover } from './ReaderTypographyPopover';
+import { ReaderSettingsPanel } from './ReaderSettingsPanel';
 import { ReflowArticleStage } from './ReflowArticleStage';
 import type { ReadingMode } from './ReaderTab';
 
 export interface PublicShareViewProps {
   token: string;
 }
-
-const THEME_LABELS: Record<ReaderTheme, string> = {
-  light: 'Claro',
-  sepia: 'Sepia',
-  dark: 'Oscuro',
-  inverted: 'Invertido',
-};
 
 function isNarrowViewport(): boolean {
   return typeof window !== 'undefined' && window.innerWidth < 768;
@@ -79,6 +72,14 @@ export function PublicShareView({ token }: PublicShareViewProps) {
   const [textLoading, setTextLoading] = useState(false);
   const [textError, setTextError] = useState<string | null>(null);
   const reflowTouchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const settingsToggleRef = useRef<HTMLButtonElement | null>(null);
+  const desktopLayout = useIsDesktopLayout();
+  const { toolbarRef, leftClusterRef, rightClusterRef, shortModeLabel, iconActionLabels } =
+    useReaderToolbarFit(
+      desktopLayout && Boolean(doc),
+      `${doc?.title ?? 'share'}:${doc?.pageCount ?? 0}`,
+    );
+  const [jumpValue, setJumpValue] = useState('1');
 
   useEffect(() => {
     let cancelled = false;
@@ -188,8 +189,24 @@ export function PublicShareView({ token }: PublicShareViewProps) {
   );
 
   useEffect(() => {
+    setJumpValue(String(currentPage));
+  }, [currentPage]);
+
+  useEffect(() => {
     if (!doc) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (typographyOpen) {
+          e.preventDefault();
+          setTypographyOpen(false);
+          settingsToggleRef.current?.focus();
+        } else if (contextOpen) {
+          setContextOpen(false);
+        } else if (zenMode) {
+          setZenMode(false);
+        }
+        return;
+      }
       if (
         e.ctrlKey ||
         e.metaKey ||
@@ -246,15 +263,6 @@ export function PublicShareView({ token }: PublicShareViewProps) {
         e.preventDefault();
         setZenControlsVisible((v) => !v);
         return;
-      }
-      if (e.key === 'Escape') {
-        if (typographyOpen) {
-          setTypographyOpen(false);
-        } else if (contextOpen) {
-          setContextOpen(false);
-        } else if (zenMode) {
-          setZenMode(false);
-        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -442,13 +450,40 @@ export function PublicShareView({ token }: PublicShareViewProps) {
           <div className="flex-1 overflow-y-auto px-2 py-4 sm:px-6">
             <div className="mx-auto max-w-4xl space-y-3">
               {typographyOpen && (
-                <ReaderTypographyPopover
+                <ReaderSettingsPanel
                   open={typographyOpen}
-                  prefs={prefs}
                   presentation={presentation}
+                  readingMode={readingMode}
+                  theme={theme}
+                  protectImages={protectImages}
+                  fitWidth={fitWidth}
+                  zoom={zoom}
+                  zoomMin={0.5}
+                  zoomMax={3}
+                  currentPage={currentPage}
+                  pageCount={doc.pageCount}
+                  jumpValue={jumpValue}
+                  prefs={prefs}
+                  onThemeSelect={setTheme}
+                  onProtectImagesToggle={setProtectImages}
+                  onFitWidthToggle={() => setFitWidth((v) => !v)}
+                  onZoomChange={setZoom}
+                  onJumpValueChange={setJumpValue}
+                  onJumpSubmit={(e: FormEvent) => {
+                    e.preventDefault();
+                    const parsed = Number.parseInt(jumpValue, 10);
+                    if (Number.isInteger(parsed)) {
+                      setCurrentPage(Math.max(1, Math.min(doc.pageCount, parsed)));
+                    }
+                  }}
+                  onChangeFontSize={(nextSize) => updatePrefs({ fontSize: nextSize })}
                   onUpdatePrefs={updatePrefs}
                   onResetPrefs={resetPrefs}
-                  onClose={() => setTypographyOpen(false)}
+                  onClose={() => {
+                    setTypographyOpen(false);
+                    settingsToggleRef.current?.focus();
+                  }}
+                  onDismiss={() => setTypographyOpen(false)}
                 />
               )}
 
@@ -518,6 +553,24 @@ export function PublicShareView({ token }: PublicShareViewProps) {
                         <span>PDF</span>
                       </>
                     )}
+                  </button>
+
+                  <button
+                    ref={settingsToggleRef}
+                    type="button"
+                    data-testid="reader-typography-toggle"
+                    aria-haspopup="dialog"
+                    aria-expanded={typographyOpen}
+                    aria-label="Ajustes de lectura"
+                    onClick={() => {
+                      setTypographyOpen((v) => !v);
+                      setContextOpen(false);
+                    }}
+                    className={`inline-flex min-h-[40px] items-center rounded-lg border px-2.5 text-xs font-semibold ${
+                      typographyOpen ? presentation.accentClass : presentation.controlClass
+                    }`}
+                  >
+                    Aa
                   </button>
 
                   <button
@@ -623,46 +676,59 @@ export function PublicShareView({ token }: PublicShareViewProps) {
         </div>
       </header>
 
-      <div className="mx-auto max-w-5xl space-y-4 p-3 sm:p-5">
+      <div className="mx-auto max-w-5xl space-y-4 p-3 pb-20 sm:p-5 lg:pb-5">
         {/* Local-only minimalist reader toolbar */}
         <div
-          className={`flex flex-wrap items-center justify-between gap-2.5 rounded-xl border p-2.5 sm:px-3.5 ${presentation.chromeClass}`}
+          ref={toolbarRef}
+          data-testid="reader-toolbar"
+          className={`flex flex-nowrap items-center justify-between gap-1.5 overflow-x-auto rounded-xl border p-1.5 sm:px-3.5 ${presentation.chromeClass}`}
         >
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              aria-label="Página anterior"
-              disabled={currentPage <= 1}
-              onClick={() => handleStepPage(-1)}
-              className={`rounded-lg border p-1.5 disabled:opacity-40 ${presentation.controlClass}`}
-            >
-              <ChevronLeft className="h-4 w-4" />
-            </button>
-            <span
-              data-testid="reader-page-indicator"
-              className="min-w-[92px] text-center text-xs font-semibold"
-            >
+          {desktopLayout && (
+            <div ref={leftClusterRef} className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="Página anterior"
+                disabled={currentPage <= 1}
+                onClick={() => handleStepPage(-1)}
+                className={`rounded-lg border p-1.5 disabled:opacity-40 ${presentation.controlClass}`}
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <span
+                data-testid="reader-page-indicator"
+                className="min-w-[92px] text-center text-xs font-semibold"
+              >
+                Página {currentPage} / {doc.pageCount}
+              </span>
+              <button
+                type="button"
+                aria-label="Página siguiente"
+                disabled={currentPage >= doc.pageCount}
+                onClick={() => handleStepPage(1)}
+                className={`rounded-lg border p-1.5 disabled:opacity-40 ${presentation.controlClass}`}
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
+          {!desktopLayout && (
+            <span data-testid="reader-page-indicator" className="sr-only">
               Página {currentPage} / {doc.pageCount}
             </span>
-            <button
-              type="button"
-              aria-label="Página siguiente"
-              disabled={currentPage >= doc.pageCount}
-              onClick={() => handleStepPage(1)}
-              className={`rounded-lg border p-1.5 disabled:opacity-40 ${presentation.controlClass}`}
-            >
-              <ChevronRight className="h-4 w-4" />
-            </button>
-          </div>
+          )}
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div
+            ref={rightClusterRef}
+            className="ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-1"
+          >
             <div className={`inline-flex rounded-lg border p-0.5 ${presentation.borderClass}`}>
               <button
                 type="button"
                 data-testid="reader-mode-pdf"
                 aria-pressed={readingMode === 'pdf'}
                 onClick={() => setReadingMode('pdf')}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
+                className={`inline-flex min-h-[40px] items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition lg:min-h-0 ${
                   readingMode === 'pdf' ? presentation.accentClass : 'hover:bg-current/10'
                 }`}
               >
@@ -674,56 +740,27 @@ export function PublicShareView({ token }: PublicShareViewProps) {
                 data-testid="reader-mode-reflow"
                 aria-pressed={readingMode === 'reflow'}
                 onClick={() => setReadingMode('reflow')}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
+                className={`inline-flex min-h-[40px] items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition lg:min-h-0 ${
                   readingMode === 'reflow' ? presentation.accentClass : 'hover:bg-current/10'
                 }`}
               >
                 <AlignLeft className="h-3.5 w-3.5" />
-                <span>Texto cómodo</span>
+                <span>{desktopLayout && !shortModeLabel ? 'Texto cómodo' : 'Texto'}</span>
               </button>
             </div>
 
-            {readingMode === 'pdf' && (
-              <>
-                <button
-                  type="button"
-                  data-testid="fit-width-toggle"
-                  aria-pressed={fitWidth}
-                  onClick={() => setFitWidth((v) => !v)}
-                  className={`rounded-lg border px-2 py-1 text-xs font-medium transition ${
-                    fitWidth ? presentation.accentClass : presentation.controlClass
-                  }`}
-                >
-                  Ajustar ancho
-                </button>
-                <button
-                  type="button"
-                  aria-label="Alejar zoom"
-                  onClick={() => setZoom((z) => Math.max(0.5, Math.round((z - 0.15) * 100) / 100))}
-                  className={`rounded-lg border p-1.5 ${presentation.controlClass}`}
-                >
-                  <ZoomOut className="h-3.5 w-3.5" />
-                </button>
-                <span className="min-w-[44px] text-center text-xs">{Math.round(zoom * 100)}%</span>
-                <button
-                  type="button"
-                  aria-label="Acercar zoom"
-                  onClick={() => setZoom((z) => Math.min(3, Math.round((z + 0.15) * 100) / 100))}
-                  className={`rounded-lg border p-1.5 ${presentation.controlClass}`}
-                >
-                  <ZoomIn className="h-3.5 w-3.5" />
-                </button>
-              </>
-            )}
-
             <button
+              ref={settingsToggleRef}
               type="button"
               data-testid="reader-typography-toggle"
+              aria-haspopup="dialog"
+              aria-expanded={typographyOpen}
+              aria-label="Ajustes de lectura"
               onClick={() => {
                 setTypographyOpen((v) => !v);
                 setContextOpen(false);
               }}
-              className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+              className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border px-2.5 py-1 text-xs font-semibold lg:min-h-0 lg:min-w-0 ${
                 typographyOpen ? presentation.accentClass : presentation.controlClass
               }`}
             >
@@ -733,73 +770,72 @@ export function PublicShareView({ token }: PublicShareViewProps) {
             <button
               type="button"
               data-testid="reader-context-toggle"
+              aria-label="Contexto"
+              title="Contexto"
               onClick={() => {
                 setContextOpen((v) => !v);
                 setTypographyOpen(false);
               }}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium ${
+              className={`inline-flex min-h-[40px] items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium lg:min-h-0 ${
                 contextOpen ? presentation.accentClass : presentation.controlClass
               }`}
             >
               <BookOpenCheck className="h-3.5 w-3.5" />
-              <span>Contexto</span>
+              <span className={iconActionLabels ? 'sr-only' : 'hidden sm:inline'}>Contexto</span>
             </button>
 
             <button
               type="button"
               data-testid="zen-reader-toggle"
+              aria-label="Inmersivo"
+              title="Inmersivo"
               onClick={() => {
                 setZenControlsVisible(true);
                 setZenMode(true);
               }}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium ${presentation.controlClass}`}
+              className={`inline-flex min-h-[40px] items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium lg:min-h-0 ${presentation.controlClass}`}
             >
               <Maximize2 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Inmersivo</span>
+              <span className={iconActionLabels ? 'sr-only' : 'hidden sm:inline'}>Inmersivo</span>
             </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className={`inline-flex rounded-lg border p-0.5 ${presentation.borderClass}`}>
-              {READER_THEMES.map((t) => (
-                <button
-                  key={t}
-                  type="button"
-                  data-testid={`theme-${t}`}
-                  onClick={() => setTheme(t)}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-                    theme === t ? presentation.accentClass : 'hover:bg-current/10'
-                  }`}
-                >
-                  {THEME_LABELS[t]}
-                </button>
-              ))}
-            </div>
-
-            <label
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs ${presentation.controlClass}`}
-            >
-              <input
-                type="checkbox"
-                data-testid="protect-images-toggle"
-                checked={protectImages}
-                onChange={(e) => setProtectImages(e.target.checked)}
-                className="h-3.5 w-3.5 rounded accent-emerald-600"
-              />
-              <Shield className="h-3.5 w-3.5 text-emerald-500" />
-              <span>Proteger imágenes</span>
-            </label>
           </div>
         </div>
 
         {typographyOpen && (
-          <ReaderTypographyPopover
+          <ReaderSettingsPanel
             open={typographyOpen}
-            prefs={prefs}
             presentation={presentation}
+            readingMode={readingMode}
+            theme={theme}
+            protectImages={protectImages}
+            fitWidth={fitWidth}
+            zoom={zoom}
+            zoomMin={0.5}
+            zoomMax={3}
+            currentPage={currentPage}
+            pageCount={doc.pageCount}
+            jumpValue={jumpValue}
+            prefs={prefs}
+            onThemeSelect={setTheme}
+            onProtectImagesToggle={setProtectImages}
+            onFitWidthToggle={() => setFitWidth((v) => !v)}
+            onZoomChange={setZoom}
+            onJumpValueChange={setJumpValue}
+            onJumpSubmit={(e: FormEvent) => {
+              e.preventDefault();
+              const parsed = Number.parseInt(jumpValue, 10);
+              if (Number.isInteger(parsed)) {
+                setCurrentPage(Math.max(1, Math.min(doc.pageCount, parsed)));
+              }
+            }}
+            onChangeFontSize={(nextSize) => updatePrefs({ fontSize: nextSize })}
             onUpdatePrefs={updatePrefs}
             onResetPrefs={resetPrefs}
-            onClose={() => setTypographyOpen(false)}
+            onClose={() => {
+              setTypographyOpen(false);
+              settingsToggleRef.current?.focus();
+            }}
+            onDismiss={() => setTypographyOpen(false)}
           />
         )}
 
@@ -858,6 +894,20 @@ export function PublicShareView({ token }: PublicShareViewProps) {
           )}
         </div>
       </div>
+
+      <MobileReaderBottomBar
+        currentPage={currentPage}
+        pageCount={doc.pageCount}
+        readingMode={readingMode}
+        presentation={presentation}
+        onPrev={() => handleStepPage(-1)}
+        onNext={() => handleStepPage(1)}
+        onToggleMode={() => setReadingMode((m) => (m === 'pdf' ? 'reflow' : 'pdf'))}
+        onOpenZen={() => {
+          setZenControlsVisible(true);
+          setZenMode(true);
+        }}
+      />
     </main>
   );
 }

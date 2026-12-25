@@ -16,6 +16,7 @@ export interface ReaderTypographyPopoverProps {
   onResetPrefs: () => void;
   onClose: () => void;
   showGlossaryHighlightToggle?: boolean;
+  embedded?: boolean;
 }
 
 const FONT_OPTIONS: Array<{ id: ReaderFontFamily; label: string }> = [
@@ -45,6 +46,7 @@ export function ReaderTypographyPopover({
   onResetPrefs,
   onClose,
   showGlossaryHighlightToggle = true,
+  embedded = false,
 }: ReaderTypographyPopoverProps) {
   if (!open) {
     return null;
@@ -53,9 +55,13 @@ export function ReaderTypographyPopover({
   return (
     <div
       data-testid="reader-typography-popover"
-      role="dialog"
-      aria-label="Opciones de tipografía y lectura"
-      className={`w-full rounded-xl border p-3.5 text-xs ${presentation.popoverClass}`}
+      role={embedded ? undefined : 'dialog'}
+      aria-label={embedded ? undefined : 'Opciones de tipografía y lectura'}
+      className={
+        embedded
+          ? 'w-full text-xs'
+          : `w-full rounded-xl border p-3.5 text-xs ${presentation.popoverClass}`
+      }
     >
       <div className="mb-3 flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 font-semibold">
@@ -67,19 +73,21 @@ export function ReaderTypographyPopover({
             type="button"
             data-testid="reader-prefs-reset"
             onClick={onResetPrefs}
-            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition ${presentation.controlClass}`}
+            className={`inline-flex min-h-[40px] items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition lg:min-h-0 ${presentation.controlClass}`}
           >
             <RotateCcw className="h-3 w-3" aria-hidden="true" />
             <span>Restablecer</span>
           </button>
-          <button
-            type="button"
-            aria-label="Cerrar ajustes tipográficos"
-            onClick={onClose}
-            className={`rounded-md border p-1 transition ${presentation.controlClass}`}
-          >
-            <X className="h-3.5 w-3.5" aria-hidden="true" />
-          </button>
+          {!embedded && (
+            <button
+              type="button"
+              aria-label="Cerrar ajustes tipográficos"
+              onClick={onClose}
+              className={`rounded-md border p-1 transition ${presentation.controlClass}`}
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -101,7 +109,7 @@ export function ReaderTypographyPopover({
                   data-testid={`font-family-${opt.id}`}
                   aria-pressed={active}
                   onClick={() => onUpdatePrefs({ fontFamily: opt.id })}
-                  className={`rounded-md px-2 py-1 text-center font-medium transition ${
+                  className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-md px-2 py-1 text-center font-medium transition lg:min-h-0 lg:min-w-0 ${
                     active ? presentation.accentClass : 'hover:bg-current/10'
                   }`}
                 >
@@ -129,7 +137,7 @@ export function ReaderTypographyPopover({
                   data-testid={`line-height-${lh}`}
                   aria-pressed={active}
                   onClick={() => onUpdatePrefs({ lineHeight: lh })}
-                  className={`rounded-md px-1.5 py-1 text-center font-medium transition ${
+                  className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-md px-1.5 py-1 text-center font-medium transition lg:min-h-0 lg:min-w-0 ${
                     active ? presentation.accentClass : 'hover:bg-current/10'
                   }`}
                 >
@@ -157,7 +165,7 @@ export function ReaderTypographyPopover({
                   data-testid={`measure-${opt.id}`}
                   aria-pressed={active}
                   onClick={() => onUpdatePrefs({ measure: opt.id })}
-                  className={`rounded-md px-1.5 py-1 text-center font-medium transition ${
+                  className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-md px-1.5 py-1 text-center font-medium transition lg:min-h-0 lg:min-w-0 ${
                     active ? presentation.accentClass : 'hover:bg-current/10'
                   }`}
                 >

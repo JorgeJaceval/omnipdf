@@ -15,16 +15,13 @@ import {
   MousePointer2,
   PenTool,
   Plus,
-  Shield,
   SlidersHorizontal,
   Square,
   StickyNote,
   Trash2,
   Type,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
-import { ANNOTATION_COLORS, ANNOTATION_TYPES, READER_THEMES } from '@omnipdf/shared';
+import { ANNOTATION_COLORS, ANNOTATION_TYPES } from '@omnipdf/shared';
 import type {
   Annotation,
   AnnotationType,
@@ -52,9 +49,12 @@ import {
   saveReaderPreferences,
   type ReaderPreferences,
 } from '../lib/reader';
+import { useIsDesktopLayout } from '../lib/layout';
+import { useReaderToolbarFit } from '../lib/readerToolbarFit';
+import { MobileReaderBottomBar } from './MobileReaderBottomBar';
 import { PdfCanvasViewer } from './PdfCanvasViewer';
 import { ReaderContextDrawer } from './ReaderContextDrawer';
-import { ReaderTypographyPopover } from './ReaderTypographyPopover';
+import { ReaderSettingsPanel } from './ReaderSettingsPanel';
 import { ReflowArticleStage } from './ReflowArticleStage';
 
 export type ReadingMode = 'pdf' | 'reflow';
@@ -72,14 +72,9 @@ export interface ReaderTabProps {
   onDeleteAnnotation: (annotationId: string) => Promise<void>;
   onBurnAnnotations: () => Promise<void>;
   onNotify: (message: string, kind?: 'success' | 'error') => void;
+  closeOverlaysToken?: number;
+  onOverlayOpen?: () => void;
 }
-
-const THEME_LABELS: Record<ReaderTheme, string> = {
-  light: 'Claro',
-  sepia: 'Sepia',
-  dark: 'Oscuro',
-  inverted: 'Invertido',
-};
 
 const TOOL_ICONS: Record<AnnotationType, typeof Highlighter> = {
   highlight: Highlighter,
@@ -107,6 +102,8 @@ export function ReaderTab({
   onDeleteAnnotation,
   onBurnAnnotations,
   onNotify,
+  closeOverlaysToken = 0,
+  onOverlayOpen,
 }: ReaderTabProps) {
   const [jumpValue, setJumpValue] = useState(String(currentPage));
   const [activeTool, setActiveTool] = useState<AnnotationType | 'select'>('select');
@@ -133,6 +130,10 @@ export function ReaderTab({
   const [textLoading, setTextLoading] = useState(false);
   const [textError, setTextError] = useState<string | null>(null);
   const reflowTouchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const settingsToggleRef = useRef<HTMLButtonElement | null>(null);
+  const desktopLayout = useIsDesktopLayout();
+  const { toolbarRef, leftClusterRef, rightClusterRef, hideEta, shortModeLabel, iconActionLabels } =
+    useReaderToolbarFit(desktopLayout, `${doc.id}:${doc.pageCount}:${annotations.length}`);
 
   useEffect(() => {
     setReadingMode(initialReadingMode);
@@ -144,6 +145,13 @@ export function ReaderTab({
     setContextOpen(false);
     setContextQuery('');
   }, [initialReadingMode, doc.id]);
+
+  useEffect(() => {
+    if (closeOverlaysToken > 0) {
+      setTypographyOpen(false);
+      setContextOpen(false);
+    }
+  }, [closeOverlaysToken]);
 
   useEffect(() => {
     setJumpValue(String(currentPage));
@@ -226,6 +234,18 @@ export function ReaderTab({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (typographyOpen) {
+          e.preventDefault();
+          setTypographyOpen(false);
+          settingsToggleRef.current?.focus();
+        } else if (contextOpen) {
+          setContextOpen(false);
+        } else if (zenMode) {
+          setZenMode(false);
+        }
+        return;
+      }
       if (e.ctrlKey || e.metaKey || e.altKey || isEditableEventTarget(e.target)) {
         return;
       }
@@ -278,15 +298,6 @@ export function ReaderTab({
         e.preventDefault();
         setZenControlsVisible((v) => !v);
         return;
-      }
-      if (e.key === 'Escape') {
-        if (typographyOpen) {
-          setTypographyOpen(false);
-        } else if (contextOpen) {
-          setContextOpen(false);
-        } else if (zenMode) {
-          setZenMode(false);
-        }
       }
     };
 
@@ -456,7 +467,55 @@ export function ReaderTab({
     setContextQuery(term);
     setContextOpen(true);
     setTypographyOpen(false);
+    onOverlayOpen?.();
   };
+
+  const closeSettings = useCallback(() => {
+    setTypographyOpen(false);
+    settingsToggleRef.current?.focus();
+  }, []);
+
+  const dismissSettings = useCallback(() => {
+    setTypographyOpen(false);
+  }, []);
+
+  const toggleSettings = () => {
+    setTypographyOpen((v) => {
+      const next = !v;
+      if (next) {
+        setContextOpen(false);
+        onOverlayOpen?.();
+      }
+      return next;
+    });
+  };
+
+  const settingsPanel = (
+    <ReaderSettingsPanel
+      open={typographyOpen}
+      presentation={presentation}
+      readingMode={readingMode}
+      theme={doc.readerTheme}
+      protectImages={doc.protectImages}
+      fitWidth={fitWidth}
+      zoom={doc.zoom}
+      currentPage={currentPage}
+      pageCount={doc.pageCount}
+      jumpValue={jumpValue}
+      prefs={prefs}
+      onThemeSelect={handleThemeSelect}
+      onProtectImagesToggle={handleProtectImagesToggle}
+      onFitWidthToggle={() => setFitWidth((v) => !v)}
+      onZoomChange={handleZoomChange}
+      onJumpValueChange={setJumpValue}
+      onJumpSubmit={handleJumpSubmit}
+      onChangeFontSize={(nextSize) => updatePrefs({ fontSize: nextSize })}
+      onUpdatePrefs={updatePrefs}
+      onResetPrefs={resetPrefs}
+      onClose={closeSettings}
+      onDismiss={dismissSettings}
+    />
+  );
 
   const handleToggleAnnotationsDock = () => {
     setAnnotationsOverride((prev) => {
@@ -552,16 +611,7 @@ export function ReaderTab({
 
         <div className="flex-1 overflow-y-auto px-2 py-4 sm:px-6">
           <div className="mx-auto max-w-4xl space-y-3">
-            {typographyOpen && (
-              <ReaderTypographyPopover
-                open={typographyOpen}
-                prefs={prefs}
-                presentation={presentation}
-                onUpdatePrefs={updatePrefs}
-                onResetPrefs={resetPrefs}
-                onClose={() => setTypographyOpen(false)}
-              />
-            )}
+            {settingsPanel}
 
             {contextOpen && (
               <ReaderContextDrawer
@@ -591,7 +641,7 @@ export function ReaderTab({
                   aria-label="Página anterior en modo inmersivo"
                   disabled={currentPage <= 1}
                   onClick={() => handleStepPage(-1)}
-                  className={`inline-flex min-h-[38px] items-center justify-center rounded-lg border px-2.5 disabled:opacity-40 ${presentation.controlClass}`}
+                  className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border px-2.5 disabled:opacity-40 ${presentation.controlClass}`}
                 >
                   <ChevronLeft className="h-4 w-4" />
                 </button>
@@ -606,7 +656,7 @@ export function ReaderTab({
                   aria-label="Página siguiente en modo inmersivo"
                   disabled={currentPage >= doc.pageCount}
                   onClick={() => handleStepPage(1)}
-                  className={`inline-flex min-h-[38px] items-center justify-center rounded-lg border px-2.5 disabled:opacity-40 ${presentation.controlClass}`}
+                  className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border px-2.5 disabled:opacity-40 ${presentation.controlClass}`}
                 >
                   <ChevronRight className="h-4 w-4" />
                 </button>
@@ -616,7 +666,7 @@ export function ReaderTab({
                 <button
                   type="button"
                   onClick={() => setReadingMode((m) => (m === 'pdf' ? 'reflow' : 'pdf'))}
-                  className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 text-xs font-medium ${presentation.controlClass}`}
+                  className={`inline-flex min-h-[40px] min-w-[40px] items-center gap-1 rounded-lg border px-2.5 text-xs font-medium ${presentation.controlClass}`}
                 >
                   {readingMode === 'pdf' ? (
                     <>
@@ -632,26 +682,14 @@ export function ReaderTab({
                 </button>
 
                 <button
-                  type="button"
-                  onClick={() => {
-                    const idx = READER_THEMES.indexOf(doc.readerTheme);
-                    const next = READER_THEMES[(idx + 1) % READER_THEMES.length] ?? 'light';
-                    handleThemeSelect(next);
-                  }}
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium ${presentation.controlClass}`}
-                >
-                  <span className={`h-2.5 w-2.5 rounded-full border ${presentation.swatchClass}`} />
-                  <span>{THEME_LABELS[doc.readerTheme]}</span>
-                </button>
-
-                <button
+                  ref={settingsToggleRef}
                   type="button"
                   data-testid="reader-typography-toggle"
-                  onClick={() => {
-                    setTypographyOpen((v) => !v);
-                    setContextOpen(false);
-                  }}
-                  className={`inline-flex min-h-[36px] items-center rounded-lg border px-2.5 text-xs font-semibold ${
+                  aria-haspopup="dialog"
+                  aria-expanded={typographyOpen}
+                  aria-label="Ajustes de lectura"
+                  onClick={toggleSettings}
+                  className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border px-2.5 text-xs font-semibold ${
                     typographyOpen ? presentation.accentClass : presentation.controlClass
                   }`}
                 >
@@ -661,23 +699,25 @@ export function ReaderTab({
                 <button
                   type="button"
                   data-testid="reader-context-toggle"
+                  aria-label="Contexto"
                   onClick={() => {
                     setContextOpen((v) => !v);
                     setTypographyOpen(false);
+                    onOverlayOpen?.();
                   }}
-                  className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2.5 text-xs font-medium ${
+                  className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1 rounded-lg border px-2.5 text-xs font-medium ${
                     contextOpen ? presentation.accentClass : presentation.controlClass
                   }`}
                 >
                   <BookOpenCheck className="h-3.5 w-3.5" />
-                  <span>Contexto</span>
+                  <span className="hidden sm:inline">Contexto</span>
                 </button>
 
                 <button
                   type="button"
                   data-testid="zen-reader-toggle"
                   onClick={() => setZenMode(false)}
-                  className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg px-3 text-xs font-semibold ${presentation.accentClass}`}
+                  className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1 rounded-lg px-3 text-xs font-semibold ${presentation.accentClass}`}
                 >
                   <Minimize2 className="h-3.5 w-3.5" />
                   <span>Salir</span>
@@ -691,7 +731,7 @@ export function ReaderTab({
               type="button"
               data-testid="zen-show-controls-btn"
               onClick={() => setZenControlsVisible(true)}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium opacity-85 shadow-lg backdrop-blur-md transition hover:opacity-100 ${presentation.popoverClass}`}
+              className={`inline-flex min-h-[40px] min-w-[40px] items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium opacity-85 shadow-lg backdrop-blur-md transition hover:opacity-100 ${presentation.popoverClass}`}
             >
               <Eye className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Controles (h)</span>
@@ -703,7 +743,7 @@ export function ReaderTab({
   }
 
   return (
-    <div className="mx-auto max-w-5xl space-y-3 pb-16 md:space-y-4 md:pb-6">
+    <div className="mx-auto max-w-5xl space-y-1 pb-16 md:space-y-4 md:pb-6">
       {/* Ultra-thin calm top reading progress bar */}
       <div
         aria-label={`Progreso de lectura ${progressPct}%`}
@@ -717,72 +757,69 @@ export function ReaderTab({
 
       {/* Minimalist Single-Level Reader Control Bar */}
       <div
-        className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border p-2.5 transition-colors sm:px-3.5 sm:py-2.5 ${presentation.chromeClass}`}
+        ref={toolbarRef}
+        data-testid="reader-toolbar"
+        className={`flex flex-nowrap items-center justify-between gap-1 overflow-x-auto rounded-xl border p-0.5 transition-colors sm:px-3.5 sm:py-2 ${presentation.chromeClass}`}
       >
-        {/* Page controls + ETA */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            aria-label="Página anterior"
-            disabled={currentPage <= 1}
-            onClick={() => handleStepPage(-1)}
-            className={`rounded-lg border p-1.5 transition disabled:opacity-40 ${presentation.controlClass}`}
-          >
-            <ChevronLeft className="h-4 w-4" />
-          </button>
+        {desktopLayout && (
+          <div ref={leftClusterRef} className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              aria-label="Página anterior"
+              disabled={currentPage <= 1}
+              onClick={() => handleStepPage(-1)}
+              className={`rounded-lg border p-1.5 transition disabled:opacity-40 ${presentation.controlClass}`}
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
 
-          <span
-            data-testid="reader-page-indicator"
-            className="min-w-[92px] text-center text-xs font-semibold sm:min-w-[100px]"
-          >
+            <span
+              data-testid="reader-page-indicator"
+              className="min-w-[92px] text-center text-xs font-semibold sm:min-w-[100px]"
+            >
+              Página {currentPage} / {doc.pageCount}
+            </span>
+
+            <button
+              type="button"
+              aria-label="Página siguiente"
+              disabled={currentPage >= doc.pageCount}
+              onClick={() => handleStepPage(1)}
+              className={`rounded-lg border p-1.5 transition disabled:opacity-40 ${presentation.controlClass}`}
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+
+            {!hideEta && (
+              <span
+                data-testid="reader-eta"
+                className={`hidden px-1.5 text-[11px] font-medium sm:inline ${presentation.mutedTextClass}`}
+              >
+                {etaLabel}
+              </span>
+            )}
+          </div>
+        )}
+
+        {!desktopLayout && (
+          <span data-testid="reader-page-indicator" className="sr-only">
             Página {currentPage} / {doc.pageCount}
           </span>
+        )}
 
-          <button
-            type="button"
-            aria-label="Página siguiente"
-            disabled={currentPage >= doc.pageCount}
-            onClick={() => handleStepPage(1)}
-            className={`rounded-lg border p-1.5 transition disabled:opacity-40 ${presentation.controlClass}`}
+        <div
+          ref={rightClusterRef}
+          className="ml-auto flex shrink-0 flex-nowrap items-center justify-end gap-1"
+        >
+          <div
+            className={`inline-flex shrink-0 rounded-lg border p-0.5 ${presentation.borderClass}`}
           >
-            <ChevronRight className="h-4 w-4" />
-          </button>
-
-          <form onSubmit={handleJumpSubmit} className="flex items-center gap-1">
-            <input
-              type="number"
-              min={1}
-              max={doc.pageCount}
-              aria-label="Ir a página"
-              value={jumpValue}
-              onChange={(e) => setJumpValue(e.target.value)}
-              className={`w-12 rounded-md border px-1.5 py-1 text-center text-xs focus:outline-none sm:w-14 ${presentation.inputClass}`}
-            />
-            <button
-              type="submit"
-              className={`rounded-md border px-2 py-1 text-xs font-medium transition ${presentation.controlClass}`}
-            >
-              Ir
-            </button>
-          </form>
-
-          <span
-            data-testid="reader-eta"
-            className={`hidden px-1.5 text-[11px] font-medium sm:inline ${presentation.mutedTextClass}`}
-          >
-            {etaLabel}
-          </span>
-        </div>
-
-        {/* Reading Mode (PDF vs Texto cómodo) + Fit-Width/Zoom + Aa + Contexto + Zen */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <div className={`inline-flex rounded-lg border p-0.5 ${presentation.borderClass}`}>
             <button
               type="button"
               data-testid="reader-mode-pdf"
               aria-pressed={readingMode === 'pdf'}
               onClick={() => setReadingMode('pdf')}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
+              className={`inline-flex min-h-[40px] items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition lg:min-h-0 ${
                 readingMode === 'pdf' ? presentation.accentClass : 'hover:bg-current/10'
               }`}
             >
@@ -794,65 +831,25 @@ export function ReaderTab({
               data-testid="reader-mode-reflow"
               aria-pressed={readingMode === 'reflow'}
               onClick={() => setReadingMode('reflow')}
-              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition ${
+              className={`inline-flex min-h-[40px] items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition lg:min-h-0 ${
                 readingMode === 'reflow' ? presentation.accentClass : 'hover:bg-current/10'
               }`}
             >
               <AlignLeft className="h-3.5 w-3.5" />
-              <span>Texto cómodo</span>
+              <span>{desktopLayout && !shortModeLabel ? 'Texto cómodo' : 'Texto'}</span>
             </button>
           </div>
 
-          {readingMode === 'pdf' && (
-            <>
-              <button
-                type="button"
-                data-testid="fit-width-toggle"
-                aria-pressed={fitWidth}
-                onClick={() => setFitWidth((v) => !v)}
-                className={`rounded-lg border px-2 py-1 text-xs font-medium transition ${
-                  fitWidth ? presentation.accentClass : presentation.controlClass
-                }`}
-              >
-                Ajustar ancho
-              </button>
-
-              <button
-                type="button"
-                aria-label="Alejar zoom"
-                onClick={() => handleZoomChange(doc.zoom - 0.15)}
-                className={`rounded-lg border p-1.5 transition ${presentation.controlClass}`}
-              >
-                <ZoomOut className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => handleZoomChange(1)}
-                className={`min-w-[46px] rounded-lg border px-1.5 py-1 text-xs font-medium transition ${presentation.controlClass}`}
-              >
-                {Math.round(doc.zoom * 100)}%
-              </button>
-              <button
-                type="button"
-                aria-label="Acercar zoom"
-                onClick={() => handleZoomChange(doc.zoom + 0.15)}
-                className={`rounded-lg border p-1.5 transition ${presentation.controlClass}`}
-              >
-                <ZoomIn className="h-3.5 w-3.5" />
-              </button>
-            </>
-          )}
-
           <button
+            ref={settingsToggleRef}
             type="button"
             data-testid="reader-typography-toggle"
+            aria-haspopup="dialog"
             aria-expanded={typographyOpen}
-            onClick={() => {
-              setTypographyOpen((v) => !v);
-              setContextOpen(false);
-            }}
-            title="Tipografía, interlineado y ancho de lectura"
-            className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+            aria-label="Ajustes de lectura"
+            onClick={toggleSettings}
+            title="Ajustes de lectura"
+            className={`inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg border px-2.5 py-1 text-xs font-semibold transition lg:min-h-0 lg:min-w-0 ${
               typographyOpen ? presentation.accentClass : presentation.controlClass
             }`}
           >
@@ -863,99 +860,58 @@ export function ReaderTab({
             type="button"
             data-testid="reader-context-toggle"
             aria-expanded={contextOpen}
+            aria-label="Contexto"
             onClick={() => {
-              setContextOpen((v) => !v);
+              setContextOpen((v) => {
+                const next = !v;
+                if (next) {
+                  onOverlayOpen?.();
+                }
+                return next;
+              });
               setTypographyOpen(false);
             }}
             title="Explicar términos técnicos y contexto en lenguaje claro"
-            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+            className={`inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition lg:min-h-0 lg:min-w-0 ${
               contextOpen ? presentation.accentClass : presentation.controlClass
             }`}
           >
             <BookOpenCheck className="h-3.5 w-3.5" />
-            <span>Contexto</span>
+            <span className={iconActionLabels ? 'sr-only' : 'hidden sm:inline'}>Contexto</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="annotations-drawer-toggle"
+            aria-label={`Anotar (${annotations.length})`}
+            title={`Anotar (${annotations.length})`}
+            onClick={handleToggleAnnotationsDock}
+            className={`inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition lg:min-h-0 lg:min-w-0 ${presentation.controlClass}`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5 opacity-80" />
+            <span className={iconActionLabels ? 'sr-only' : 'hidden sm:inline'}>
+              Anotar ({annotations.length})
+            </span>
           </button>
 
           <button
             type="button"
             data-testid="zen-reader-toggle"
+            aria-label="Inmersivo"
             onClick={() => {
               setZenControlsVisible(true);
               setZenMode(true);
             }}
             title="Lectura inmersiva a pantalla completa (f)"
-            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${presentation.controlClass}`}
+            className={`inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition lg:min-h-0 lg:min-w-0 ${presentation.controlClass}`}
           >
             <Maximize2 className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Inmersivo</span>
-          </button>
-        </div>
-
-        {/* Themes + Protect Images + Collapsible Annotations Trigger */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className={`inline-flex rounded-lg border p-0.5 ${presentation.borderClass}`}>
-            {READER_THEMES.map((theme) => {
-              const active = doc.readerTheme === theme;
-              const swatch = getReaderThemePresentation(theme, doc.protectImages).swatchClass;
-              return (
-                <button
-                  key={theme}
-                  type="button"
-                  data-testid={`theme-${theme}`}
-                  aria-pressed={active}
-                  onClick={() => handleThemeSelect(theme)}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition sm:px-2.5 ${
-                    active ? presentation.accentClass : 'hover:bg-current/10'
-                  }`}
-                >
-                  <span
-                    className={`hidden h-2 w-2 rounded-full border sm:inline-block ${swatch}`}
-                  />
-                  <span>{THEME_LABELS[theme]}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          <label
-            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${presentation.controlClass}`}
-          >
-            <input
-              type="checkbox"
-              data-testid="protect-images-toggle"
-              checked={doc.protectImages}
-              onChange={(e) => handleProtectImagesToggle(e.target.checked)}
-              className="h-3.5 w-3.5 rounded accent-emerald-600"
-            />
-            <Shield className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
-            <span>Proteger imágenes</span>
-          </label>
-
-          <button
-            type="button"
-            data-testid="annotations-drawer-toggle"
-            onClick={handleToggleAnnotationsDock}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${presentation.controlClass}`}
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5 opacity-80" />
-            <span>Anotar ({annotations.length})</span>
+            <span className={iconActionLabels ? 'sr-only' : 'hidden sm:inline'}>Inmersivo</span>
           </button>
         </div>
       </div>
 
-      {/* Typography Popover ("Aa") */}
-      {typographyOpen && (
-        <div className="mx-auto max-w-4xl">
-          <ReaderTypographyPopover
-            open={typographyOpen}
-            prefs={prefs}
-            presentation={presentation}
-            onUpdatePrefs={updatePrefs}
-            onResetPrefs={resetPrefs}
-            onClose={() => setTypographyOpen(false)}
-          />
-        </div>
-      )}
+      {settingsPanel}
 
       {/* Local Context & Glossary Drawer */}
       <ReaderContextDrawer
@@ -977,7 +933,7 @@ export function ReaderTab({
 
         {/* Quiet Bottom Scrubber Footer */}
         <div
-          className={`flex items-center gap-3 rounded-xl border px-3 py-2 text-xs ${presentation.chromeClass}`}
+          className={`hidden items-center gap-3 rounded-xl border px-3 py-2 text-xs md:flex ${presentation.chromeClass}`}
         >
           <button
             type="button"
@@ -1210,64 +1166,19 @@ export function ReaderTab({
         </div>
       </section>
 
-      {/* Ergonomic sticky mobile bottom controls */}
-      <div
-        className={`fixed right-3 bottom-3 left-3 z-20 flex items-center justify-between gap-2 rounded-2xl border px-3 py-2 shadow-2xl backdrop-blur-md md:hidden ${presentation.chromeClass}`}
-      >
-        <button
-          type="button"
-          aria-label="Página anterior móvil"
-          disabled={currentPage <= 1}
-          onClick={() => handleStepPage(-1)}
-          className={`inline-flex min-h-[40px] min-w-[44px] items-center justify-center rounded-xl border disabled:opacity-40 ${presentation.controlClass}`}
-        >
-          <ChevronLeft className="h-5 w-5" />
-        </button>
-
-        <span className="text-xs font-semibold">
-          {currentPage} / {doc.pageCount}
-        </span>
-
-        <button
-          type="button"
-          aria-label="Página siguiente móvil"
-          disabled={currentPage >= doc.pageCount}
-          onClick={() => handleStepPage(1)}
-          className={`inline-flex min-h-[40px] min-w-[44px] items-center justify-center rounded-xl border disabled:opacity-40 ${presentation.controlClass}`}
-        >
-          <ChevronRight className="h-5 w-5" />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setReadingMode((m) => (m === 'pdf' ? 'reflow' : 'pdf'))}
-          className={`inline-flex min-h-[40px] items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold ${presentation.controlClass}`}
-        >
-          {readingMode === 'pdf' ? (
-            <>
-              <AlignLeft className="h-3.5 w-3.5" />
-              <span>Texto</span>
-            </>
-          ) : (
-            <>
-              <FileImage className="h-3.5 w-3.5" />
-              <span>PDF</span>
-            </>
-          )}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            setZenControlsVisible(true);
-            setZenMode(true);
-          }}
-          aria-label="Abrir lectura inmersiva móvil"
-          className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-xl ${presentation.accentClass}`}
-        >
-          <Maximize2 className="h-4 w-4" />
-        </button>
-      </div>
+      <MobileReaderBottomBar
+        currentPage={currentPage}
+        pageCount={doc.pageCount}
+        readingMode={readingMode}
+        presentation={presentation}
+        onPrev={() => handleStepPage(-1)}
+        onNext={() => handleStepPage(1)}
+        onToggleMode={() => setReadingMode((m) => (m === 'pdf' ? 'reflow' : 'pdf'))}
+        onOpenZen={() => {
+          setZenControlsVisible(true);
+          setZenMode(true);
+        }}
+      />
     </div>
   );
 }
