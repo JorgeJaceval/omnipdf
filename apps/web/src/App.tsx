@@ -134,7 +134,6 @@ function OmniPdfWorkspaceApp() {
   const headerNavRef = useRef<HTMLElement | null>(null);
   const headerTitleRef = useRef<HTMLDivElement | null>(null);
   const desktopLibraryToggleRef = useRef<HTMLButtonElement | null>(null);
-  const fullHeaderNavWidthRef = useRef(0);
   const mobileLibraryToggleRef = useRef<HTMLButtonElement | null>(null);
   const chatGptOpenerRef = useRef<HTMLElement | null>(null);
   const desktopLayout = useIsDesktopLayout();
@@ -247,13 +246,7 @@ function OmniPdfWorkspaceApp() {
         return;
       }
 
-      const navWidth = nav.getBoundingClientRect().width;
       const labelsVisible = !nav.querySelector('span.sr-only');
-      if (labelsVisible && navWidth > 0) {
-        fullHeaderNavWidthRef.current = navWidth;
-      }
-
-      const fullNavWidth = fullHeaderNavWidthRef.current || navWidth;
       const toggleWidth = desktopLibraryToggleRef.current?.getBoundingClientRect().width ?? 0;
       const moreWidth = moreToggleRef.current?.getBoundingClientRect().width ?? 0;
       const styles = getComputedStyle(row);
@@ -262,9 +255,26 @@ function OmniPdfWorkspaceApp() {
         const style = getComputedStyle(child);
         return style.display !== 'none' && child.getBoundingClientRect().width > 0;
       }).length;
-      const remainingForTitle = labelsVisible
-        ? (headerTitleRef.current?.getBoundingClientRect().width ?? 0)
-        : rowWidth - toggleWidth - moreWidth - fullNavWidth - gap * Math.max(0, visibleCount - 1);
+      let remainingForTitle = headerTitleRef.current?.getBoundingClientRect().width ?? 0;
+      if (!labelsVisible) {
+        // Font metrics can change while the labels are hidden.
+        const probe = nav.cloneNode(true) as HTMLElement;
+        probe.setAttribute('aria-hidden', 'true');
+        probe.style.cssText =
+          'position:fixed;left:0;top:-9999px;width:max-content;visibility:hidden';
+        probe.querySelectorAll('span.sr-only').forEach((span) => span.classList.remove('sr-only'));
+        row.appendChild(probe);
+        try {
+          remainingForTitle =
+            rowWidth -
+            toggleWidth -
+            moreWidth -
+            probe.getBoundingClientRect().width -
+            gap * Math.max(0, visibleCount - 1);
+        } finally {
+          probe.remove();
+        }
+      }
 
       setCompactHeaderTabs((prev) => {
         if (prev) {
