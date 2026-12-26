@@ -2,6 +2,15 @@
 
 Todos los cambios relevantes de **OmniPDF** se documentan aquí siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- El visor PDF dibuja cada página una sola vez, cancela renders y reintentos obsoletos, alinea anotaciones con la página ya dibujada y muestra carga/error fuera del filtro de tema.
+- Con zoom mayor al ancho, la página conserva la proporción y el borde izquierdo sigue alcanzable. El Estudio de páginas respeta la rotación propia. En móvil hay barra inferior también en la vista pública, objetivos táctiles de 40 px y cabecera sin desborde desde 1024 px.
+- Temas, zoom y tipografía viven en «Ajustes de lectura»; Escape cierra la capa superior aunque el foco esté en un input. El aviso flota sin mover el texto y el de éxito se oculta a los ~4 s.
+- La barra del lector se compacta según su ancho real para no superponer controles, y las pestañas de la cabecera muestran su nombre siempre que el título conserve unos 160 px.
+
 ## [1.0.0] - 2026-12-14
 
 ### Added

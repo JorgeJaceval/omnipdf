@@ -320,6 +320,7 @@ describe('App component — biblioteca, FTS5 y navegación', () => {
     render(<App />);
 
     expect(await screen.findByTestId('tab-reader')).toHaveAttribute('aria-current', 'page');
+    await user.click(await screen.findByTestId('app-more-menu-toggle'));
     await user.click(await screen.findByTestId('install-pwa-btn'));
 
     const notice = await screen.findByRole('status');

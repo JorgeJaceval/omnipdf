@@ -3,6 +3,7 @@ import type { TouchEvent as ReactTouchEvent } from 'react';
 import { HelpCircle } from 'lucide-react';
 import type { ReaderTheme } from '@omnipdf/shared';
 import type { ReaderThemePresentation } from '../lib/format';
+import { useIsDesktopLayout } from '../lib/layout';
 import { segmentTextWithGlossary, type GlossaryEntry } from '../lib/glossary';
 import {
   getFontFamilyCss,
@@ -58,6 +59,7 @@ export function ReflowArticleStage({
   onStageClick,
 }: ReflowArticleStageProps) {
   const [selectedPhrase, setSelectedPhrase] = useState('');
+  const desktopLayout = useIsDesktopLayout();
 
   const blocks = reconstructReflowBlocks(pageText);
 
@@ -114,60 +116,71 @@ export function ReflowArticleStage({
         }
         onStageClick();
       }}
-      className={`min-h-[520px] rounded-xl border p-3 transition-colors sm:min-h-[620px] sm:p-6 ${presentation.stageClass}`}
+      className={`min-h-[520px] rounded-xl border p-0.5 transition-colors sm:min-h-[620px] sm:p-6 ${presentation.stageClass}`}
     >
       <div
-        className={`mx-auto w-full min-w-0 rounded-2xl px-5 py-6 shadow-lg ring-1 transition-all sm:px-10 sm:py-9 ${presentation.reflowSurfaceClass}`}
+        className={`mx-auto w-full min-w-0 rounded-2xl px-3 py-1 shadow-lg ring-1 transition-all sm:px-10 sm:py-9 ${presentation.reflowSurfaceClass}`}
         style={{
           maxWidth: `calc(${getMeasureMaxWidth(prefs.measure)} + 4rem)`,
         }}
       >
-        <div
-          className={`mb-5 flex flex-wrap items-center justify-between gap-2 border-b pb-3 ${presentation.borderClass}`}
-        >
-          <div
-            className={`flex flex-wrap items-center gap-2 text-xs ${presentation.mutedTextClass}`}
+        {!desktopLayout && etaLabel && (
+          <p
+            data-testid="reflow-eta-inline"
+            className={`mb-0.5 text-[11px] leading-4 ${presentation.mutedTextClass}`}
           >
-            <span className="font-semibold">{title}</span>
-            <span>·</span>
-            <span>
-              Pág. {currentPage} / {pageCount}
-            </span>
-            {etaLabel && (
-              <>
-                <span>·</span>
-                <span data-testid="reflow-eta-inline">{etaLabel}</span>
-              </>
-            )}
-          </div>
+            {etaLabel}
+          </p>
+        )}
 
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              data-testid="reflow-font-decrease"
-              aria-label="Reducir tamaño de letra"
-              onClick={() => onChangeFontSize(Math.max(MIN_REFLOW_FONT_SIZE, prefs.fontSize - 2))}
-              className={`rounded-md border px-2 py-0.5 text-xs font-semibold transition ${presentation.controlClass}`}
+        {desktopLayout && (
+          <div
+            className={`mb-5 flex flex-wrap items-center justify-between gap-2 border-b pb-3 ${presentation.borderClass}`}
+          >
+            <div
+              className={`flex flex-wrap items-center gap-2 text-xs ${presentation.mutedTextClass}`}
             >
-              A-
-            </button>
-            <span
-              data-testid="reflow-font-size"
-              className="min-w-[38px] text-center text-xs font-medium opacity-85"
-            >
-              {prefs.fontSize}px
-            </span>
-            <button
-              type="button"
-              data-testid="reflow-font-increase"
-              aria-label="Aumentar tamaño de letra"
-              onClick={() => onChangeFontSize(Math.min(MAX_REFLOW_FONT_SIZE, prefs.fontSize + 2))}
-              className={`rounded-md border px-2 py-0.5 text-xs font-semibold transition ${presentation.controlClass}`}
-            >
-              A+
-            </button>
+              <span className="font-semibold">{title}</span>
+              <span>·</span>
+              <span>
+                Pág. {currentPage} / {pageCount}
+              </span>
+              {etaLabel && (
+                <>
+                  <span>·</span>
+                  <span>{etaLabel}</span>
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="reflow-font-decrease"
+                aria-label="Reducir tamaño de letra"
+                onClick={() => onChangeFontSize(Math.max(MIN_REFLOW_FONT_SIZE, prefs.fontSize - 2))}
+                className={`rounded-md border px-2 py-0.5 text-xs font-semibold transition ${presentation.controlClass}`}
+              >
+                A-
+              </button>
+              <span
+                data-testid="reflow-font-size"
+                className="min-w-[38px] text-center text-xs font-medium opacity-85"
+              >
+                {prefs.fontSize}px
+              </span>
+              <button
+                type="button"
+                data-testid="reflow-font-increase"
+                aria-label="Aumentar tamaño de letra"
+                onClick={() => onChangeFontSize(Math.min(MAX_REFLOW_FONT_SIZE, prefs.fontSize + 2))}
+                className={`rounded-md border px-2 py-0.5 text-xs font-semibold transition ${presentation.controlClass}`}
+              >
+                A+
+              </button>
+            </div>
           </div>
-        </div>
+        )}
 
         {selectedPhrase && onLookupTerm && (
           <div className="mb-4 flex justify-end">

@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   BookOpen,
   Bot,
   Check,
   Download,
-  FileText,
   Layers,
   Menu,
+  MoreHorizontal,
   NotebookPen,
   PanelLeftClose,
   PanelLeftOpen,
@@ -39,6 +39,7 @@ import { ApiError, api } from './lib/api';
 import { formatBytes, getReaderThemePresentation } from './lib/format';
 import { isEditableEventTarget, loadReaderPreferences } from './lib/reader';
 import { usePwaInstall } from './lib/pwa';
+import { useIsDesktopLayout } from './lib/layout';
 import { ChatGptConnectModal } from './components/ChatGptConnectModal';
 import { LibrarySidebar } from './components/LibrarySidebar';
 import { NotesTab } from './components/NotesTab';
@@ -124,6 +125,19 @@ function OmniPdfWorkspaceApp() {
   const [mobileLibraryOpen, setMobileLibraryOpen] = useState(false);
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [readerCloseToken, setReaderCloseToken] = useState(0);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const moreToggleRef = useRef<HTMLButtonElement | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const headerRowRef = useRef<HTMLDivElement | null>(null);
+  const headerNavRef = useRef<HTMLElement | null>(null);
+  const headerTitleRef = useRef<HTMLDivElement | null>(null);
+  const desktopLibraryToggleRef = useRef<HTMLButtonElement | null>(null);
+  const mobileLibraryToggleRef = useRef<HTMLButtonElement | null>(null);
+  const chatGptOpenerRef = useRef<HTMLElement | null>(null);
+  const desktopLayout = useIsDesktopLayout();
+  const [compactHeaderTabs, setCompactHeaderTabs] = useState(false);
   const { canPrompt, isInstalled, promptInstall } = usePwaInstall();
 
   // Library state
@@ -175,7 +189,133 @@ function OmniPdfWorkspaceApp() {
   }, []);
 
   useEffect(() => {
+    if (!toast || toast.kind !== 'success') {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setToast(null);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const skipMenuResetRef = useRef(true);
+  useEffect(() => {
+    if (skipMenuResetRef.current) {
+      skipMenuResetRef.current = false;
+      return;
+    }
+    setMoreMenuOpen(false);
+  }, [activeDocumentId, activeTab]);
+
+  useEffect(() => {
+    if (!moreMenuOpen) {
+      return;
+    }
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (!target) {
+        return;
+      }
+      if (moreMenuRef.current?.contains(target) || moreToggleRef.current?.contains(target)) {
+        return;
+      }
+      setMoreMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [moreMenuOpen]);
+
+  useLayoutEffect(() => {
+    if (!desktopLayout) {
+      setCompactHeaderTabs(false);
+      return;
+    }
+
+    const row = headerRowRef.current;
+    const nav = headerNavRef.current;
+    if (!row || !nav) {
+      return;
+    }
+
+    const TITLE_MIN_PX = 160;
+    const TITLE_EXPAND_PX = 168;
+
+    const update = () => {
+      const rowWidth = row.clientWidth;
+      if (rowWidth <= 0) {
+        return;
+      }
+
+      const labelsVisible = !nav.querySelector('span.sr-only');
+      const toggleWidth = desktopLibraryToggleRef.current?.getBoundingClientRect().width ?? 0;
+      const moreWidth = moreToggleRef.current?.getBoundingClientRect().width ?? 0;
+      const styles = getComputedStyle(row);
+      const gap = Number.parseFloat(styles.columnGap || styles.gap || '8') || 8;
+      const visibleCount = Array.from(row.children).filter((child) => {
+        const style = getComputedStyle(child);
+        return style.display !== 'none' && child.getBoundingClientRect().width > 0;
+      }).length;
+      let remainingForTitle = headerTitleRef.current?.getBoundingClientRect().width ?? 0;
+      if (!labelsVisible) {
+        // Font metrics can change while the labels are hidden.
+        const probe = nav.cloneNode(true) as HTMLElement;
+        probe.setAttribute('aria-hidden', 'true');
+        probe.style.cssText =
+          'position:fixed;left:0;top:-9999px;width:max-content;visibility:hidden';
+        probe.querySelectorAll('span.sr-only').forEach((span) => span.classList.remove('sr-only'));
+        row.appendChild(probe);
+        try {
+          remainingForTitle =
+            rowWidth -
+            toggleWidth -
+            moreWidth -
+            probe.getBoundingClientRect().width -
+            gap * Math.max(0, visibleCount - 1);
+        } finally {
+          probe.remove();
+        }
+      }
+
+      setCompactHeaderTabs((prev) => {
+        if (prev) {
+          return remainingForTitle < TITLE_EXPAND_PX;
+        }
+        return remainingForTitle < TITLE_MIN_PX;
+      });
+    };
+
+    update();
+    if (typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    const observer = new ResizeObserver(update);
+    observer.observe(row);
+    observer.observe(nav);
+    return () => observer.disconnect();
+  }, [desktopLayout, desktopSidebarOpen]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (chatGptModalOpen) {
+          e.preventDefault();
+          setChatGptModalOpen(false);
+          (chatGptOpenerRef.current ?? moreToggleRef.current)?.focus();
+          return;
+        }
+        if (moreMenuOpen) {
+          e.preventDefault();
+          setMoreMenuOpen(false);
+          moreToggleRef.current?.focus();
+          return;
+        }
+        if (mobileLibraryOpen) {
+          e.preventDefault();
+          setMobileLibraryOpen(false);
+          mobileLibraryToggleRef.current?.focus();
+          return;
+        }
+      }
       if (e.ctrlKey || e.metaKey || e.altKey || isEditableEventTarget(e.target)) {
         return;
       }
@@ -186,7 +326,7 @@ function OmniPdfWorkspaceApp() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [chatGptModalOpen, moreMenuOpen, mobileLibraryOpen]);
 
   // Load initial workspaces and tags
   useEffect(() => {
@@ -925,103 +1065,58 @@ function OmniPdfWorkspaceApp() {
 
       {/* Main Content Area */}
       <main className="flex min-w-0 flex-1 flex-col">
-        {/* Top bar: Mobile/Desktop Library Toggle + Active Document Info + 5 Main Tabs + ChatGPT + PWA */}
+        {/* Top bar: library + title + desktop tabs + Más */}
         <header
-          className={`border-b px-3 py-2 transition-colors sm:px-4 sm:py-2.5 ${presentation.chromeClass}`}
+          ref={headerRef}
+          className={`relative min-w-0 border-b px-2 py-1 transition-colors sm:px-4 ${presentation.chromeClass}`}
         >
-          <div className="flex flex-wrap items-center justify-between gap-2.5 sm:gap-3">
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              <button
-                type="button"
-                data-testid="mobile-library-toggle"
-                aria-label="Abrir biblioteca"
-                onClick={() => setMobileLibraryOpen(true)}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold lg:hidden ${presentation.controlClass}`}
-              >
-                <Menu className="h-4 w-4 opacity-80" aria-hidden="true" />
-                <span>OmniPDF</span>
-              </button>
+          <div ref={headerRowRef} className="flex flex-nowrap items-center gap-1">
+            <button
+              ref={mobileLibraryToggleRef}
+              type="button"
+              data-testid="mobile-library-toggle"
+              aria-label="Abrir biblioteca"
+              onClick={() => setMobileLibraryOpen(true)}
+              className={`inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg border lg:hidden ${presentation.controlClass}`}
+            >
+              <Menu className="h-4 w-4 opacity-80" aria-hidden="true" />
+            </button>
 
-              <button
-                type="button"
-                data-testid="desktop-library-toggle"
-                aria-label="Alternar biblioteca"
-                aria-expanded={desktopSidebarOpen}
-                onClick={() => setDesktopSidebarOpen((v) => !v)}
-                title="Mostrar u ocultar biblioteca (b)"
-                className={`hidden shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-semibold transition lg:inline-flex ${presentation.controlClass}`}
-              >
-                {desktopSidebarOpen ? (
-                  <PanelLeftClose className="h-4 w-4 opacity-80" aria-hidden="true" />
-                ) : (
-                  <PanelLeftOpen className="h-4 w-4 opacity-80" aria-hidden="true" />
-                )}
-                {!desktopSidebarOpen && (
-                  <span className="text-xs font-bold tracking-tight">OmniPDF</span>
-                )}
-              </button>
+            <button
+              ref={desktopLibraryToggleRef}
+              type="button"
+              data-testid="desktop-library-toggle"
+              aria-label="Alternar biblioteca"
+              aria-expanded={desktopSidebarOpen}
+              onClick={() => setDesktopSidebarOpen((v) => !v)}
+              title="Mostrar u ocultar biblioteca (b)"
+              className={`hidden shrink-0 items-center gap-1.5 rounded-lg border px-2 py-1.5 text-xs font-semibold transition lg:inline-flex ${presentation.controlClass}`}
+            >
+              {desktopSidebarOpen ? (
+                <PanelLeftClose className="h-4 w-4 opacity-80" aria-hidden="true" />
+              ) : (
+                <PanelLeftOpen className="h-4 w-4 opacity-80" aria-hidden="true" />
+              )}
+              {!desktopSidebarOpen && (
+                <span className="text-xs font-bold tracking-tight">OmniPDF</span>
+              )}
+            </button>
 
-              <div className="min-w-0 flex-1">
-                {activeDocument ? (
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <FileText className="h-4 w-4 shrink-0 opacity-75" />
-                      <h2 className="truncate text-base font-semibold">{activeDocument.title}</h2>
-                      <span
-                        className={`rounded-full border px-2 py-0.5 text-[11px] ${presentation.subtleSurfaceClass}`}
-                      >
-                        {activeDocument.pageCount} pág. · {formatBytes(activeDocument.sizeBytes)}
-                      </span>
-                      <a
-                        href={api.getDocumentFileUrl(activeDocument.id, { download: true })}
-                        download={activeDocument.originalFilename}
-                        className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition ${presentation.controlClass}`}
-                      >
-                        <Download className="h-3 w-3" />
-                        <span>Descargar</span>
-                      </a>
-                    </div>
-
-                    {!isReaderTab && tags.length > 0 && (
-                      <div className="flex flex-wrap items-center gap-1">
-                        <TagIcon className="h-3 w-3 text-slate-500" />
-                        {tags.map((t) => {
-                          const assigned = activeDocument.tags.some((dt) => dt.id === t.id);
-                          return (
-                            <button
-                              key={t.id}
-                              type="button"
-                              onClick={() => void handleToggleTagOnActiveDoc(t.id)}
-                              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition ${
-                                assigned
-                                  ? 'border-indigo-400 bg-indigo-500/25 text-white'
-                                  : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-700'
-                              }`}
-                            >
-                              <span
-                                className="h-1.5 w-1.5 rounded-full"
-                                style={{ backgroundColor: t.color }}
-                              />
-                              {t.name}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                ) : (
-                  <p className={`hidden text-sm sm:block ${presentation.mutedTextClass}`}>
-                    Lectura cómoda, biblioteca PDF, notas bidireccionales y workbench
-                  </p>
-                )}
-              </div>
+            <div ref={headerTitleRef} className="min-w-0 flex-1">
+              {activeDocument ? (
+                <h2 className="truncate text-sm font-semibold sm:text-base">
+                  {activeDocument.title}
+                </h2>
+              ) : (
+                <p className={`truncate text-sm ${presentation.mutedTextClass}`}>OmniPDF</p>
+              )}
             </div>
 
-            {/* 5 Navigation Tabs + ChatGPT + PWA Install */}
-            <div className="flex w-full flex-wrap items-center justify-between gap-2 lg:w-auto lg:justify-end">
+            {desktopLayout && (
               <nav
+                ref={headerNavRef}
                 aria-label="Vistas principales"
-                className="flex flex-nowrap gap-1 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible sm:pb-0"
+                className="flex shrink-0 flex-nowrap gap-0.5"
               >
                 {TAB_ITEMS.map((tab) => {
                   const Icon = tab.icon;
@@ -1038,93 +1133,213 @@ function OmniPdfWorkspaceApp() {
                           setHighlightImagesSection(false);
                         }
                       }}
-                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition sm:px-3 ${
+                      aria-label={tab.label}
+                      title={tab.label}
+                      className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-semibold whitespace-nowrap transition ${
                         active
                           ? `${presentation.accentClass} border-transparent shadow-sm`
                           : presentation.controlClass
                       }`}
                     >
                       <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{tab.label}</span>
+                      <span className={compactHeaderTabs ? 'sr-only' : undefined}>{tab.label}</span>
                     </button>
                   );
                 })}
               </nav>
+            )}
 
-              <div className="flex items-center gap-1.5">
+            <button
+              ref={moreToggleRef}
+              type="button"
+              data-testid="app-more-menu-toggle"
+              aria-label="Más"
+              aria-haspopup="menu"
+              aria-expanded={moreMenuOpen}
+              onClick={() => {
+                setMoreMenuOpen((open) => {
+                  const next = !open;
+                  if (next) {
+                    setReaderCloseToken((token) => token + 1);
+                  }
+                  return next;
+                });
+              }}
+              className={`inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg border lg:min-h-0 lg:min-w-0 lg:px-2.5 lg:py-1.5 ${presentation.controlClass}`}
+            >
+              <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          {moreMenuOpen && (
+            <div
+              ref={moreMenuRef}
+              data-testid="app-more-menu"
+              role="menu"
+              aria-label="Más opciones"
+              className={`absolute top-full right-2 z-40 mt-1 max-h-[min(70dvh,calc(100dvh-4.5rem))] w-[min(100%-1rem,20rem)] overflow-y-auto rounded-xl border p-2 shadow-xl ${presentation.popoverClass}`}
+            >
+              {!desktopLayout && (
+                <nav aria-label="Vistas principales" className="mb-2 flex flex-col gap-1">
+                  {TAB_ITEMS.map((tab) => {
+                    const Icon = tab.icon;
+                    const active = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="menuitem"
+                        data-testid={tab.testId}
+                        aria-current={active ? 'page' : undefined}
+                        onClick={() => {
+                          setActiveTab(tab.id);
+                          setMoreMenuOpen(false);
+                          if (tab.id !== 'workbench') {
+                            setHighlightImagesSection(false);
+                          }
+                        }}
+                        className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold ${
+                          active
+                            ? `${presentation.accentClass} border-transparent shadow-sm`
+                            : presentation.controlClass
+                        }`}
+                      >
+                        <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{tab.label}</span>
+                      </button>
+                    );
+                  })}
+                </nav>
+              )}
+
+              {activeDocument && (
+                <div
+                  className={`mb-2 rounded-lg border px-2.5 py-2 text-xs ${presentation.subtleSurfaceClass}`}
+                >
+                  <p className="font-medium">
+                    {activeDocument.pageCount} pág. · {formatBytes(activeDocument.sizeBytes)}
+                  </p>
+                  <a
+                    href={api.getDocumentFileUrl(activeDocument.id, { download: true })}
+                    download={activeDocument.originalFilename}
+                    role="menuitem"
+                    className={`mt-2 inline-flex min-h-[40px] items-center gap-1 rounded-md border px-2 py-1 text-xs transition ${presentation.controlClass}`}
+                    onClick={() => setMoreMenuOpen(false)}
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>Descargar</span>
+                  </a>
+                </div>
+              )}
+
+              {activeDocument && tags.length > 0 && (
+                <div className="mb-2 flex flex-wrap items-center gap-1">
+                  <TagIcon className="h-3 w-3 text-slate-500" />
+                  {tags.map((t) => {
+                    const assigned = activeDocument.tags.some((dt) => dt.id === t.id);
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => void handleToggleTagOnActiveDoc(t.id)}
+                        className={`inline-flex min-h-[40px] items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] transition ${
+                          assigned
+                            ? 'border-indigo-400 bg-indigo-500/25 text-white'
+                            : `${presentation.controlClass}`
+                        }`}
+                      >
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{ backgroundColor: t.color }}
+                        />
+                        {t.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="open-chatgpt-modal-btn"
+                onClick={(event) => {
+                  chatGptOpenerRef.current = moreToggleRef.current;
+                  setChatGptModalOpen(true);
+                  setMoreMenuOpen(false);
+                  void event;
+                }}
+                className={`mb-1 inline-flex min-h-[40px] w-full items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${presentation.controlClass}`}
+              >
+                <Bot className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+                <span>ChatGPT</span>
+              </button>
+
+              {isInstalled ? (
+                <span
+                  data-testid="pwa-installed-badge"
+                  className={`inline-flex min-h-[40px] w-full items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${presentation.subtleSurfaceClass}`}
+                >
+                  <Check className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
+                  <span>App instalada</span>
+                </span>
+              ) : (
                 <button
                   type="button"
-                  data-testid="open-chatgpt-modal-btn"
-                  onClick={() => setChatGptModalOpen(true)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${presentation.controlClass}`}
+                  role="menuitem"
+                  data-testid="install-pwa-btn"
+                  onClick={() => {
+                    void promptInstall().then((outcome) => {
+                      if (outcome === 'accepted') {
+                        notify('OmniPDF instalada como aplicación.');
+                      } else if (outcome === 'manual') {
+                        notify(
+                          'Para instalar como App: usa el icono "Instalar" en la barra de Chrome/Edge o "Agregar a pantalla de inicio" en móvil.',
+                        );
+                      }
+                    });
+                  }}
+                  title={
+                    canPrompt
+                      ? 'Instalar OmniPDF como aplicación de escritorio o móvil'
+                      : 'Cómo instalar OmniPDF como App (PWA)'
+                  }
+                  className={`inline-flex min-h-[40px] w-full items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${presentation.controlClass}`}
                 >
-                  <Bot className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
-                  <span>ChatGPT</span>
+                  <Smartphone className="h-3.5 w-3.5 opacity-80" aria-hidden="true" />
+                  <span>Instalar App</span>
                 </button>
-
-                {isInstalled ? (
-                  <span
-                    data-testid="pwa-installed-badge"
-                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium ${presentation.subtleSurfaceClass}`}
-                  >
-                    <Check className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
-                    <span>App instalada</span>
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    data-testid="install-pwa-btn"
-                    onClick={() => {
-                      void promptInstall().then((outcome) => {
-                        if (outcome === 'accepted') {
-                          notify('OmniPDF instalada como aplicación.');
-                        } else if (outcome === 'manual') {
-                          notify(
-                            'Para instalar como App: usa el icono "Instalar" en la barra de Chrome/Edge o "Agregar a pantalla de inicio" en móvil.',
-                          );
-                        }
-                      });
-                    }}
-                    title={
-                      canPrompt
-                        ? 'Instalar OmniPDF como aplicación de escritorio o móvil'
-                        : 'Cómo instalar OmniPDF como App (PWA)'
-                    }
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${presentation.controlClass}`}
-                  >
-                    <Smartphone className="h-3.5 w-3.5 opacity-80" aria-hidden="true" />
-                    <span>Instalar App</span>
-                  </button>
-                )}
-              </div>
+              )}
             </div>
-          </div>
+          )}
         </header>
 
         {/* Feedback banner */}
         {toast && (
-          <div
-            role="status"
-            className={`mx-4 mt-3 flex items-center justify-between rounded-lg border px-3 py-2 text-xs ${
-              toast.kind === 'error'
-                ? presentation.noticeErrorClass
-                : presentation.noticeSuccessClass
-            }`}
-          >
-            <span>{toast.message}</span>
-            <button
-              type="button"
-              aria-label="Cerrar notificación"
-              onClick={() => setToast(null)}
-              className={`ml-3 rounded p-0.5 ${presentation.isDark ? 'hover:bg-white/10' : 'hover:bg-black/10'}`}
+          <div className="pointer-events-none fixed inset-x-0 bottom-20 z-[60] flex justify-center px-3 lg:bottom-4">
+            <div
+              role="status"
+              className={`pointer-events-auto flex max-w-lg items-center justify-between rounded-lg border px-3 py-2 text-xs shadow-xl ${
+                toast.kind === 'error'
+                  ? presentation.noticeErrorClass
+                  : presentation.noticeSuccessClass
+              }`}
             >
-              <X className="h-3.5 w-3.5" />
-            </button>
+              <span>{toast.message}</span>
+              <button
+                type="button"
+                aria-label="Cerrar notificación"
+                onClick={() => setToast(null)}
+                className={`ml-3 inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded p-0.5 ${presentation.isDark ? 'hover:bg-white/10' : 'hover:bg-black/10'}`}
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
         )}
 
         {/* Active Tab Viewport */}
-        <div className="flex-1 overflow-y-auto p-3 sm:p-5">
+        <div className="flex-1 overflow-y-auto p-1 sm:p-5">
           {activeTab === 'workbench' ? (
             <WorkbenchTab
               document={activeDocument ?? undefined}
@@ -1194,6 +1409,8 @@ function OmniPdfWorkspaceApp() {
               onDeleteAnnotation={handleDeleteAnnotation}
               onBurnAnnotations={handleBurnAnnotations}
               onNotify={notify}
+              closeOverlaysToken={readerCloseToken}
+              onOverlayOpen={() => setMoreMenuOpen(false)}
             />
           ) : activeTab === 'notes' ? (
             <NotesTab
@@ -1230,7 +1447,10 @@ function OmniPdfWorkspaceApp() {
 
       <ChatGptConnectModal
         open={chatGptModalOpen}
-        onClose={() => setChatGptModalOpen(false)}
+        onClose={() => {
+          setChatGptModalOpen(false);
+          (chatGptOpenerRef.current ?? moreToggleRef.current)?.focus();
+        }}
         onDocumentCreated={(doc) => {
           handleDocumentCreated(doc);
           setActiveTab('reader');

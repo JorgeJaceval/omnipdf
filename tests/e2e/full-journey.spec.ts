@@ -85,6 +85,9 @@ test.describe('OmniPDF E2E — Full user journey', () => {
               res.status() === 200,
           );
 
+        await page.getByTestId('reader-typography-toggle').click();
+        await expect(page.getByTestId('reader-settings-panel')).toBeVisible();
+
         // Switch theme to Dark first, then Inverted
         await Promise.all([waitForDocPatch(), page.getByTestId('theme-dark').click()]);
         await expect(page.getByTestId('reader-canvas-stage')).toHaveAttribute('data-theme', 'dark');
@@ -127,8 +130,10 @@ test.describe('OmniPDF E2E — Full user journey', () => {
           'data-protect-images',
           'true',
         );
+        await page.getByTestId('reader-typography-toggle').click();
         await expect(page.getByTestId('theme-inverted')).toHaveAttribute('aria-pressed', 'true');
         await expect(page.getByTestId('protect-images-toggle')).toBeChecked();
+        await page.getByRole('button', { name: 'Cerrar ajustes de lectura' }).click();
       });
 
       // (c) Create annotation + Markdown note with [[pdf:<id>#p=2]] + bidirectional jump + XSS guard

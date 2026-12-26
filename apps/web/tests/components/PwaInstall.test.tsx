@@ -42,6 +42,7 @@ describe('PWA installabilidad — botón Instalar App y eventos del navegador', 
     const user = userEvent.setup();
     render(<App />);
 
+    await user.click(await screen.findByTestId('app-more-menu-toggle'));
     const btn = await screen.findByTestId('install-pwa-btn');
     await user.click(btn);
 
@@ -54,6 +55,7 @@ describe('PWA installabilidad — botón Instalar App y eventos del navegador', 
     const user = userEvent.setup();
     render(<App />);
 
+    await user.click(await screen.findByTestId('app-more-menu-toggle'));
     const btn = await screen.findByTestId('install-pwa-btn');
     const promptFn = vi.fn(async () => {});
     const installEvent = new Event('beforeinstallprompt', { cancelable: true }) as Event & {

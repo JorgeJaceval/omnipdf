@@ -174,6 +174,7 @@ export function createPdfJsMock() {
         numPages: 4,
         destroy: vi.fn().mockResolvedValue(undefined),
         getPage: vi.fn().mockResolvedValue({
+          rotate: 0,
           getViewport: vi.fn(({ scale = 1 }: { scale?: number }) => ({
             width: Math.round(600 * scale),
             height: Math.round(800 * scale),
