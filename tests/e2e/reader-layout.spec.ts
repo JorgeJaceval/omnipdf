@@ -107,19 +107,59 @@ async function setLibraryOpen(page: Page, open: boolean, width: number) {
   }
 }
 
-async function tabLabelsVisible(page: Page): Promise<boolean> {
-  return page.locator('header nav[aria-label="Vistas principales"]').evaluate((nav) => {
-    const labels = [
-      'Lector cómodo',
-      'Notas bidireccionales',
-      'Estudio de páginas',
-      'Workbench e historial',
-      'Compartir',
-    ];
-    return labels.every((label) => {
-      const button = Array.from(nav.querySelectorAll('button')).find(
+const HEADER_TAB_LABELS = [
+  'Lector cómodo',
+  'Notas bidireccionales',
+  'Estudio de páginas',
+  'Workbench e historial',
+  'Compartir',
+] as const;
+
+const HEADER_TITLE_MIN_PX = 160;
+const HEADER_TITLE_TOLERANCE_PX = 2;
+
+interface HeaderTabLayoutMetrics {
+  labelsVisible: boolean;
+  iconsVisible: boolean;
+  titleWidth: number;
+  projectedTitleWidth: number;
+}
+
+async function measureHeaderTabLayout(page: Page): Promise<HeaderTabLayoutMetrics> {
+  return page.locator('header nav[aria-label="Vistas principales"]').evaluate((nav, labels) => {
+    const row = nav.parentElement;
+    if (!row) {
+      return {
+        labelsVisible: false,
+        iconsVisible: false,
+        titleWidth: 0,
+        projectedTitleWidth: 0,
+      };
+    }
+
+    const buttons = labels.map((label) =>
+      Array.from(nav.querySelectorAll('button')).find(
         (btn) => btn.getAttribute('aria-label') === label || btn.textContent?.includes(label),
+      ),
+    );
+
+    const iconsVisible = buttons.every((button) => {
+      if (!button) return false;
+      const style = getComputedStyle(button);
+      const rect = button.getBoundingClientRect();
+      const svg = button.querySelector('svg');
+      const svgRect = svg?.getBoundingClientRect();
+      return (
+        style.display !== 'none' &&
+        style.visibility !== 'hidden' &&
+        rect.width > 8 &&
+        rect.height > 8 &&
+        Boolean(svgRect && svgRect.width > 0 && svgRect.height > 0)
       );
+    });
+
+    const labelsVisible = labels.every((label, index) => {
+      const button = buttons[index];
       if (!button) return false;
       const text = Array.from(button.querySelectorAll('span')).find((span) =>
         (span.textContent ?? '').includes(label),
@@ -135,7 +175,89 @@ async function tabLabelsVisible(page: Page): Promise<boolean> {
         rect.height > 8
       );
     });
-  });
+
+    const titleContainer = Array.from(row.children).find(
+      (child) =>
+        child !== nav && (child.tagName === 'DIV' || Boolean(child.querySelector('h2, p'))),
+    );
+    const titleWidth = titleContainer?.getBoundingClientRect().width ?? 0;
+
+    const visibleChildren = Array.from(row.children).filter((child) => {
+      const style = getComputedStyle(child);
+      return style.display !== 'none' && child.getBoundingClientRect().width > 0;
+    });
+    const otherWidth = visibleChildren
+      .filter((child) => child !== nav && child !== titleContainer)
+      .reduce((sum, child) => sum + child.getBoundingClientRect().width, 0);
+    const rowStyle = getComputedStyle(row);
+    const gap = Number.parseFloat(rowStyle.columnGap || rowStyle.gap || '8') || 8;
+
+    const clone = nav.cloneNode(true) as HTMLElement;
+    clone.setAttribute('aria-hidden', 'true');
+    clone.style.position = 'fixed';
+    clone.style.top = '-9999px';
+    clone.style.left = '0';
+    clone.style.width = 'max-content';
+    clone.style.visibility = 'hidden';
+    clone.style.pointerEvents = 'none';
+    for (const span of Array.from(clone.querySelectorAll('span.sr-only'))) {
+      span.classList.remove('sr-only');
+    }
+    row.appendChild(clone);
+    let fullNavWidth = 0;
+    try {
+      fullNavWidth = clone.getBoundingClientRect().width;
+    } finally {
+      clone.remove();
+    }
+
+    const projectedTitleWidth =
+      row.clientWidth - otherWidth - fullNavWidth - gap * Math.max(0, visibleChildren.length - 1);
+
+    return {
+      labelsVisible,
+      iconsVisible,
+      titleWidth,
+      projectedTitleWidth,
+    };
+  }, HEADER_TAB_LABELS);
+}
+
+function evaluateHeaderTabLayout(
+  metrics: HeaderTabLayoutMetrics,
+  options: { requireLabels?: boolean; requireIconsOnly?: boolean } = {},
+): { ok: boolean; reason?: string } {
+  if (!metrics.iconsVisible) {
+    return { ok: false, reason: 'iconos de pestañas no visibles' };
+  }
+  if (options.requireLabels && !metrics.labelsVisible) {
+    return {
+      ok: false,
+      reason: `se esperaban nombres visibles (titulo=${metrics.titleWidth.toFixed(1)}px, proyectado=${metrics.projectedTitleWidth.toFixed(1)}px)`,
+    };
+  }
+  if (options.requireIconsOnly && metrics.labelsVisible) {
+    return {
+      ok: false,
+      reason: `se esperaban solo iconos (titulo=${metrics.titleWidth.toFixed(1)}px)`,
+    };
+  }
+  if (metrics.labelsVisible) {
+    if (metrics.titleWidth < HEADER_TITLE_MIN_PX - HEADER_TITLE_TOLERANCE_PX) {
+      return {
+        ok: false,
+        reason: `titulo demasiado estrecho con nombres visibles: ${metrics.titleWidth.toFixed(1)}px < ${HEADER_TITLE_MIN_PX - HEADER_TITLE_TOLERANCE_PX}px`,
+      };
+    }
+    return { ok: true };
+  }
+  if (metrics.projectedTitleWidth >= HEADER_TITLE_MIN_PX + HEADER_TITLE_TOLERANCE_PX) {
+    return {
+      ok: false,
+      reason: `solo iconos aunque los nombres cabian (titulo proyectado=${metrics.projectedTitleWidth.toFixed(1)}px >= ${HEADER_TITLE_MIN_PX + HEADER_TITLE_TOLERANCE_PX}px)`,
+    };
+  }
+  return { ok: true };
 }
 
 test.describe('OmniPDF E2E — layout de cabecera, barra del lector y rotación de estudio', () => {
@@ -216,7 +338,7 @@ test.describe('OmniPDF E2E — layout de cabecera, barra del lector y rotación 
     }
   });
 
-  test('b: a 1280 y 1440 con biblioteca abierta se ven los nombres de las pestañas', async ({
+  test('b: cabecera adapta nombres o iconos segun espacio disponible con biblioteca abierta', async ({
     page,
     request,
   }) => {
@@ -243,21 +365,91 @@ test.describe('OmniPDF E2E — layout de cabecera, barra del lector y rotación 
       await page.goto(`/?doc=${encodeURIComponent(doc.id)}&mode=pdf`);
       await expect(page.getByTestId('reader-toolbar')).toBeVisible({ timeout: 15000 });
       await setLibraryOpen(page, true, 1280);
-      expect(await tabLabelsVisible(page), 'nombres visibles a 1280').toBe(true);
+      await expect
+        .poll(async () => evaluateHeaderTabLayout(await measureHeaderTabLayout(page)), {
+          message: 'layout coherente a 1280',
+        })
+        .toEqual({ ok: true });
 
       await page.setViewportSize({ width: 1440, height: 800 });
       await setLibraryOpen(page, true, 1440);
-      expect(await tabLabelsVisible(page), 'nombres visibles a 1440').toBe(true);
+      await expect
+        .poll(async () => evaluateHeaderTabLayout(await measureHeaderTabLayout(page)), {
+          message: 'layout coherente a 1440',
+        })
+        .toEqual({ ok: true });
+
+      await page.setViewportSize({ width: 1920, height: 800 });
+      await setLibraryOpen(page, true, 1920);
+      await expect
+        .poll(
+          async () =>
+            evaluateHeaderTabLayout(await measureHeaderTabLayout(page), { requireLabels: true }),
+          { message: 'nombres visibles a 1920' },
+        )
+        .toEqual({ ok: true });
 
       await page.setViewportSize({ width: 1024, height: 800 });
-      await page.waitForTimeout(80);
+      await setLibraryOpen(page, true, 1024);
+      await expect
+        .poll(
+          async () =>
+            evaluateHeaderTabLayout(await measureHeaderTabLayout(page), { requireIconsOnly: true }),
+          { message: 'solo iconos a 1024' },
+        )
+        .toEqual({ ok: true });
+
+      await page.setViewportSize({ width: 1920, height: 800 });
+      await setLibraryOpen(page, true, 1920);
+      await expect
+        .poll(
+          async () =>
+            evaluateHeaderTabLayout(await measureHeaderTabLayout(page), { requireLabels: true }),
+          { message: 'nombres visibles al volver a 1920 desde 1024' },
+        )
+        .toEqual({ ok: true });
+
+      const wideFontStyle = await page.addStyleTag({
+        content:
+          'header nav[aria-label="Vistas principales"] button { letter-spacing: 0.14em !important; }',
+      });
       await page.setViewportSize({ width: 1280, height: 800 });
       await setLibraryOpen(page, true, 1280);
-      expect(await tabLabelsVisible(page), 'nombres visibles al volver a 1280').toBe(true);
+      await expect
+        .poll(
+          async () =>
+            evaluateHeaderTabLayout(await measureHeaderTabLayout(page), { requireIconsOnly: true }),
+          { message: 'fuente ancha a 1280 pasa a iconos cuando no caben los nombres' },
+        )
+        .toEqual({ ok: true });
+      await assertNoOverlap(page, '1280x800 fuente ancha');
+      const hasOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > document.documentElement.clientWidth,
+      );
+      expect(hasOverflow, 'sin desborde horizontal a 1280 con fuente ancha').toBe(false);
+
+      await wideFontStyle.evaluate((el) => el.remove());
 
       await page.setViewportSize({ width: 1440, height: 800 });
       await setLibraryOpen(page, true, 1440);
-      expect(await tabLabelsVisible(page), 'nombres visibles al volver a 1440').toBe(true);
+      await expect
+        .poll(
+          async () =>
+            evaluateHeaderTabLayout(await measureHeaderTabLayout(page), { requireLabels: true }),
+          { message: 'nombres visibles a 1440 sin fuente ancha' },
+        )
+        .toEqual({ ok: true });
+
+      await page.locator('header nav[aria-label="Vistas principales"]').evaluate((nav) => {
+        for (const span of Array.from(nav.querySelectorAll('button span'))) {
+          span.classList.add('sr-only');
+        }
+      });
+      const forcedIconsCheck = evaluateHeaderTabLayout(await measureHeaderTabLayout(page));
+      expect(
+        forcedIconsCheck.ok,
+        'debe fallar si se fuerzan iconos cuando los nombres caben a 1440',
+      ).toBe(false);
     } finally {
       for (const id of created) {
         await request.delete(`/api/documents/${id}`).catch(() => {});
